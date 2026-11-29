@@ -51,10 +51,6 @@ const KNOWN_GAPS = new Set([
     'unlisted-name-extglob',
     'name-extglob-command-string',
     'name-continuation-extglob-string',
-    // git -C DIR is allowed on purpose (agents run git in a sibling worktree
-    // with `git -C ../wt ...`), so `git -C /tmp diff -- x .env` still gets
-    // through. env -C and env --chdir are refused like cd.
-    'dir-change-git-c',
 ]);
 
 // The command prefix each wildcard Bash(...) allow rule covers. The fleet

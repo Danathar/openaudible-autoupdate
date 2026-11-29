@@ -175,7 +175,6 @@ const allowed = [
     'git push --dry-run origin main',
     'git push --follow-tags origin main',
     'git push origin HEAD:refs/heads/acmm/claude-guard',
-    'git -C ../wt push origin main',
     // --bare after the subcommand is that subcommand's own flag, not git's (#202)
     'git init --bare x',
     'git show --bare',
@@ -405,6 +404,16 @@ const allowed = [
     '(( n = 1 << 2 ))\ngit status',
     // env -C into the checkout stays inside it
     'env -C . git log -1',
+    // git -C into the checkout stays inside it, one -C or chained
+    'git -C tests log -1',
+    'git -C ./tests diff -- a b',
+    'git -C tests -C unit status',
+    'git -C "$CLAUDE_PROJECT_DIR" log -1',
+    `git -C ${PROJECT} status`,
+    `git -C ${PROJECT} -C tests status`,
+    'timeout 5 git -C tests log -1',
+    // only -C names a directory: --namespace takes a value that is not one
+    'git --namespace ../ns log -1',
     'env -C tests git log -1',
     'env --chdir=tests git log -1',
     'env -Ctests git log -1',
@@ -1136,6 +1145,22 @@ const blocked = [
     // wrapper's own options: `env -u -iu git` unsets `-iu` and runs git.
     ['env -u -iu git push --force origin main', 'force'],
     ['env -C -iu git push --force origin main', 'force'],
+    // git -C starts git outside the checkout, as cd and env -C do
+    ['git -C /tmp diff -- x .env', 'starts git outside this checkout'],
+    ['git -C .. log -1', '`git -C ..` starts git outside this checkout'],
+    ['git -C ../wt push origin main', '`git -C ../wt` starts git outside this checkout'],
+    ['git -C ~ log -1', '`git -C ~` starts git outside this checkout'],
+    ['git -C "$HOME" log -1', 'starts git outside this checkout'],
+    ['git -C tests -C ../.. log -1', '`git -C ../..` starts git outside this checkout'],
+    ['git -C tests -C /tmp diff -- x .env', '`git -C /tmp` starts git outside this checkout'],
+    // each -C is relative to the one before: tests/dirlink points outside
+    ['git -C tests -C dirlink status', '`git -C dirlink` starts git outside this checkout'],
+    ['git -C tests -C ~ log -1', '`git -C ~` starts git outside this checkout'],
+    ['git -C tests -C "$HOME" log -1', 'starts git outside this checkout'],
+    ['git -c color.ui=never -C /tmp log -1', '`git -C /tmp` starts git outside this checkout'],
+    ['timeout 5 git -C /tmp diff -- a b', 'starts git outside this checkout'],
+    ['/usr/bin/git -C /tmp diff -- a b', 'starts git outside this checkout'],
+    ['git -C', 'starts git outside this checkout'],
     // env -C / --chdir starts git outside the checkout, as cd does
     ['env -C /tmp git diff -- x .env', 'starts git outside this checkout'],
     ['env --chdir=/tmp git diff -- x .env', 'starts git outside this checkout'],
@@ -1423,6 +1448,20 @@ test('the directory-change refusal says why, and what still works', () => {
         "the shell's spelling of `git -C DIR`",
         'A cd to the project root (`cd "$CLAUDE_PROJECT_DIR"`)',
         'otherwise run git from the checkout and name the paths',
+    ]) {
+        assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
+    }
+});
+
+test('the git -C refusal says why, and what still works', () => {
+    const { stderr } = run('git -C /tmp log -1');
+    for (const part of [
+        '`git -C /tmp` starts git outside this checkout',
+        'resolves paths against the wrong directory: `git -C /some/dir diff -- a.env b` passed as two in-tree',
+        'fell back to --no-index on its own',
+        "git reads that repository's config",
+        'the same move as `cd /some/dir && git ...`',
+        '`git -C .` and `git -C` into a literal relative path inside the checkout (`git -C tests`) are not refused',
     ]) {
         assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
     }

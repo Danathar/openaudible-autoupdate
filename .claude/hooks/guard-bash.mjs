@@ -73,6 +73,10 @@
 //     the file. It is the shell's spelling of `git -C DIR`. `cd tests && git log`
 //     and `cd "$CLAUDE_PROJECT_DIR" && git log` still run. With CDPATH set or
 //     assigned, a relative name that does not start with `./` leaves too.
+//   - git -C DIR (each one, chained) and env -C / --chdir DIR before git, read
+//     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
+//     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
+//     refused too; run git from that worktree instead.
 //   - git --shallow-file before the subcommand: it reads a chosen file (.env)
 //     and quotes it in its error.
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
@@ -596,6 +600,28 @@ function directoryChangeLeaves(cmd, args, cdpath) {
     return resolved === root || resolved.startsWith(`${root}/`) ? null : shown;
 }
 
+// The first `-C DIR` among git's global options that may leave the checkout,
+// as `git -C DIR` (null when every one stays inside). Each DIR is relative to
+// the one before it (`git -C tests -C unit`), and each is read as `cd DIR` is
+// (see directoryChangeLeaves()), except that git does not search CDPATH.
+// `git -C /tmp diff -- x .env` ran git outside any repository, where it fell
+// back to --no-index on its own and printed both files, the same move as
+// `cd /tmp && git diff -- x .env`.
+function gitDirectoryLeaves(args) {
+    let base = '';
+    for (let i = 0; i < args.length && args[i].startsWith('-'); i += GIT_OPTIONS_WITH_VALUE.includes(args[i]) ? 2 : 1) {
+        if (args[i] !== '-C') continue;
+        const dir = args[i + 1] ?? '';
+        const target = base && !dir.startsWith('/') && !/^[-+~$]/.test(dir) ? `${base}/${dir}` : dir;
+        if (directoryChangeLeaves('cd', [target], false) !== null) return `git -C ${dir}`;
+        base = target.startsWith('/') || PROJECT_DIRECTORY_WORDS.has(target) ? '' : target;
+    }
+    return null;
+}
+
+// git's global options whose value is the next word.
+const GIT_OPTIONS_WITH_VALUE = ['-C', '-c', '--namespace', '--config-env', '--attr-source'];
+
 function checkGit(args, inlineEnv = {}, exported = {}) {
     // Walk global options to find the subcommand, vetting `-c key=value`.
     let i = 0;
@@ -645,7 +671,7 @@ function checkGit(args, inlineEnv = {}, exported = {}) {
         // Options whose value is the next word. Without --attr-source here,
         // `git --attr-source HEAD -c safe.bareRepository=all log -p` stopped at
         // HEAD and never checked the -c after it.
-        i += ['-C', '-c', '--namespace', '--config-env', '--attr-source'].includes(a) ? 2 : 1;
+        i += GIT_OPTIONS_WITH_VALUE.includes(a) ? 2 : 1;
     }
     const sub = args[i];
     const rest = args.slice(i + 1);
@@ -1602,6 +1628,17 @@ function checkSegment(words, state) {
         if (state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) return blockGitPath('PATH=... git');
         const refusal = checkGit(args, inlineEnv, state.exportedEnv ?? {});
         if (refusal) return refusal;
+        const gitMoved = gitDirectoryLeaves(args);
+        if (gitMoved !== null) {
+            return block(
+                `Blocked: \`${gitMoved}\` starts git outside this checkout, where every operand check here resolves ` +
+                    'paths against the wrong directory: `git -C /some/dir diff -- a.env b` passed as two in-tree ' +
+                    'operands, then git ran outside any repository, fell back to --no-index on its own and printed ' +
+                    'both files; in another repository git reads that repository\'s config. It is the same move as ' +
+                    '`cd /some/dir && git ...`. `git -C .` and `git -C` into a literal relative path inside the ' +
+                    'checkout (`git -C tests`) are not refused; otherwise run git from the checkout and name the paths.'
+            );
+        }
         if (state.envMoved !== undefined) {
             return block(
                 `Blocked: \`${state.envMoved}\` starts git outside this checkout, where every operand check here ` +
