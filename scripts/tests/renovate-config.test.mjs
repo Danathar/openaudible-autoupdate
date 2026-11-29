@@ -34,3 +34,160 @@ test('renovate.json requires dashboard approval for workflow-file updates', () =
         'the rule must say why it exists',
     );
 });
+
+const LABEL = 'hive-review';
+const ROUTINE = ['minor', 'patch', 'digest', 'pin', 'pinDigest'];
+const MATCHERS = new Set([
+    'matchUpdateTypes',
+    'matchPackageNames',
+    'matchDepNames',
+    'matchFileNames',
+]);
+
+function globToRegExp(glob) {
+    const escaped = glob
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*\*/g, '\u0000')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\u0000/g, '.*');
+    return new RegExp(`^${escaped}$`);
+}
+
+function ruleMatches(rule, update) {
+    for (const key of Object.keys(rule)) {
+        if (key.startsWith('match') && !MATCHERS.has(key)) {
+            throw new Error(`test cannot evaluate ${key}; extend ruleMatches`);
+        }
+    }
+    if (
+        rule.matchUpdateTypes &&
+        !rule.matchUpdateTypes.includes(update.updateType)
+    ) {
+        return false;
+    }
+    for (const key of ['matchPackageNames', 'matchDepNames']) {
+        if (rule[key] && !rule[key].includes(update.packageName)) {
+            return false;
+        }
+    }
+    if (
+        rule.matchFileNames &&
+        !rule.matchFileNames.some((g) => globToRegExp(g).test(update.fileName))
+    ) {
+        return false;
+    }
+    return true;
+}
+
+// Renovate applies matching packageRules in order; a later rule's `labels`
+// replaces an earlier one's, while `addLabels` accumulates.
+function effectiveLabels(update) {
+    let labels = config.labels ?? [];
+    let added = [];
+    for (const rule of config.packageRules ?? []) {
+        if (!ruleMatches(rule, update)) continue;
+        if (rule.labels) labels = rule.labels;
+        if (rule.addLabels) added = [...added, ...rule.addLabels];
+    }
+    return [...labels, ...added];
+}
+
+const SAMPLE = {
+    packageName: 'example/package',
+    fileName: 'README.md',
+};
+
+test('a routine update gets the hive-review label', () => {
+    for (const updateType of ROUTINE) {
+        assert.ok(
+            effectiveLabels({ ...SAMPLE, updateType }).includes(LABEL),
+            `${updateType} update must carry ${LABEL}`,
+        );
+    }
+});
+
+test('a routine update to a workflow file still gets the hive-review label', () => {
+    const labels = effectiveLabels({
+        ...SAMPLE,
+        updateType: 'minor',
+        fileName: '.github/workflows/ci.yml',
+    });
+    assert.ok(labels.includes(LABEL));
+});
+
+test('a major update ends up without the hive-review label', () => {
+    for (const fileName of ['README.md', '.github/workflows/ci.yml']) {
+        assert.ok(
+            !effectiveLabels({ ...SAMPLE, updateType: 'major', fileName }).includes(
+                LABEL,
+            ),
+            `major update in ${fileName} must not carry ${LABEL}`,
+        );
+    }
+});
+
+test('the labelling rule explains the label, majors and exclusions', () => {
+    const rule = config.packageRules.find((r) => r.labels?.includes(LABEL));
+    assert.ok(rule, 'a packageRule must set labels to include hive-review');
+    assert.deepEqual([...rule.matchUpdateTypes].sort(), [...ROUTINE].sort());
+    assert.match(rule.description, /hive/i);
+    assert.match(rule.description, /major/i);
+    assert.match(rule.description, /automerge/i);
+});
+
+test('every package with automerge false ends up without the hive-review label', () => {
+    const rules = config.packageRules ?? [];
+    const labelIndex = rules.findIndex((r) => r.labels?.includes(LABEL));
+    assert.ok(labelIndex >= 0);
+    rules.forEach((rule, index) => {
+        if (rule.automerge !== false) return;
+        assert.ok(
+            index > labelIndex,
+            'a rule with automerge false must come after the labelling rule',
+        );
+        assert.deepEqual(
+            rule.labels,
+            [],
+            'a rule with automerge false must set labels to an empty list',
+        );
+        assert.ok(!rule.addLabels, 'use labels, not addLabels, to clear');
+        const packages = [
+            ...(rule.matchPackageNames ?? []),
+            ...(rule.matchDepNames ?? []),
+        ];
+        for (const packageName of packages) {
+            for (const updateType of [...ROUTINE, 'major']) {
+                assert.ok(
+                    !effectiveLabels({
+                        ...SAMPLE,
+                        packageName,
+                        updateType,
+                    }).includes(LABEL),
+                    `${packageName} ${updateType} must not carry ${LABEL}`,
+                );
+            }
+        }
+    });
+});
+
+test('a rule that turns automerge off, placed last, clears the label', () => {
+    // Guards the evaluator itself: a synthetic excluded package after the
+    // labelling rule must end up unlabelled, so the test above can fail.
+    const saved = config.packageRules;
+    config.packageRules = [
+        ...saved,
+        { matchPackageNames: ['sigstore/cosign'], automerge: false, labels: [] },
+    ];
+    try {
+        assert.deepEqual(
+            effectiveLabels({
+                ...SAMPLE,
+                packageName: 'sigstore/cosign',
+                updateType: 'minor',
+            }),
+            [],
+        );
+    } finally {
+        config.packageRules = saved;
+    }
+});
