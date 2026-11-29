@@ -10,6 +10,19 @@
         ".github/workflows/**"
       ],
       "dependencyDashboardApproval": true
+    },
+    {
+      "description": "The hive-review label is what lets the hive merge a Renovate PR once its required checks are green: the hive does not write to a PR it did not open unless the PR carries the label. Only routine updates get it. Major updates match no labelling rule, so they stay unlabelled and wait for the owner. A package whose rule sets automerge to false must come after this rule and set labels to an empty list, because a later rule's labels replace an earlier rule's; those packages are excluded from hive merging on purpose.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "labels": [
+        "hive-review"
+      ]
     }
   ]
 }
