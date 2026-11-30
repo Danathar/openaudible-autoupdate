@@ -33,6 +33,8 @@ stub('tests/partial', 'sudo');
 const OUTSIDE = mkdtempSync(join(tmpdir(), 'oaa-guard-out-'));
 for (const name of ['sudo', 'dnf', 'rpm']) writeFileSync(join(OUTSIDE, name), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 symlinkSync(OUTSIDE, join(PROJECT, 'tests/dirlink'));
+// A hyphenated name: a later `git -C` is still relative to the one before it.
+symlinkSync(OUTSIDE, join(PROJECT, 'tests/out-link'));
 mkdirSync(join(PROJECT, 'tests/filelinks'), { recursive: true });
 for (const name of ['sudo', 'dnf', 'rpm']) symlinkSync(join(OUTSIDE, name), join(PROJECT, 'tests/filelinks', name));
 after(() => rmSync(OUTSIDE, { recursive: true, force: true }));
@@ -412,6 +414,8 @@ const allowed = [
     `git -C ${PROJECT} status`,
     `git -C ${PROJECT} -C tests status`,
     'timeout 5 git -C tests log -1',
+    // -C after the subcommand is the subcommand's own option (copy detection), not a directory
+    'git log -C --stat -1',
     // only -C names a directory: --namespace takes a value that is not one
     'git --namespace ../ns log -1',
     'env -C tests git log -1',
@@ -1155,12 +1159,15 @@ const blocked = [
     ['git -C tests -C /tmp diff -- x .env', '`git -C /tmp` starts git outside this checkout'],
     // each -C is relative to the one before: tests/dirlink points outside
     ['git -C tests -C dirlink status', '`git -C dirlink` starts git outside this checkout'],
+    // and so does tests/out-link: a hyphen inside the name does not make it absolute
+    ['git -C tests -C out-link status', '`git -C out-link` starts git outside this checkout'],
     ['git -C tests -C ~ log -1', '`git -C ~` starts git outside this checkout'],
     ['git -C tests -C "$HOME" log -1', 'starts git outside this checkout'],
     ['git -c color.ui=never -C /tmp log -1', '`git -C /tmp` starts git outside this checkout'],
     ['timeout 5 git -C /tmp diff -- a b', 'starts git outside this checkout'],
     ['/usr/bin/git -C /tmp diff -- a b', 'starts git outside this checkout'],
-    ['git -C', 'starts git outside this checkout'],
+    // a -C with no directory names an empty one
+    ['git -C', '`git -C ` starts git outside this checkout'],
     // env -C / --chdir starts git outside the checkout, as cd does
     ['env -C /tmp git diff -- x .env', 'starts git outside this checkout'],
     ['env --chdir=/tmp git diff -- x .env', 'starts git outside this checkout'],
