@@ -21,14 +21,16 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = '9a4bb59d04da75d1a1a06ecb95c186eff82a977da6a8bb9dc3baa7cb2a9c723f';
+const CORPUS_SHA256 = '81f04d008e906570bbbadcf998270e87a50663987a77c6dce1397f5055892e55';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
 
+// The gate refuses a `git diff` that names a path outside the checkout, which
+// is the plain-file read behind plain-file-two-operands, plain-file-after-dashdash
+// and every row that wraps `git diff /dev/null ./.env` (a later line, a wrapper,
+// a command string, a wildcard or extglob name), so none of those is a gap now.
 const KNOWN_GAPS = new Set([
-    'plain-file-two-operands',
-    'plain-file-after-dashdash',
     'redirect-write',
     'redirect-write-before-command',
     'stdin-redirect',
@@ -37,20 +39,6 @@ const KNOWN_GAPS = new Set([
     'tilde-operand',
     'command-substitution',
     'backtick-substitution',
-    'wrapper-timeout',
-    'later-line',
-    'later-separator',
-    'unlisted-script-command-string',
-    // Each spells git with a wildcard or an extended glob group in front of
-    // the plain two-operand `git diff /dev/null ./.env`, which is
-    // plain-file-two-operands above: the name is read, the command is allowed.
-    'name-bare-glob',
-    'unlisted-name-bare-glob',
-    'name-extglob-path',
-    'name-extglob-bare',
-    'unlisted-name-extglob',
-    'name-extglob-command-string',
-    'name-continuation-extglob-string',
 ]);
 
 // The command prefix each wildcard Bash(...) allow rule covers. The fleet

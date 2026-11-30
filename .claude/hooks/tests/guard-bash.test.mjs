@@ -406,6 +406,13 @@ const allowed = [
     '(( n = 1 << 2 ))\ngit status',
     // env -C into the checkout stays inside it
     'env -C . git log -1',
+    // unshare without a directory option, find -exec (which runs in the current directory) and git diff operands inside the checkout
+    'unshare -n git log -1',
+    'unshare -w . git log -1',
+    'find . -maxdepth 0 -exec git log -1 \\;',
+    'git diff HEAD~1 HEAD',
+    'git diff -- README.md tests/unit',
+    `git diff -- ${PROJECT}/tests`,
     // git -C into the checkout stays inside it, one -C or chained
     'git -C tests log -1',
     'git -C ./tests diff -- a b',
@@ -1178,6 +1185,30 @@ const blocked = [
     ['env -C /tmp git log -1', '`env -C /tmp` starts git outside this checkout'],
     ['env -C/tmp git log -1', '`env -C/tmp` starts git outside this checkout'],
     ['env -C /tmp env -C /var git log -1', '`env -C /tmp` starts git outside this checkout'],
+    // unshare -w/--wd and -R/--root start the command in another directory or root, as env -C does
+    ['unshare -w /tmp git diff -- x .env', 'starts git outside this checkout'],
+    ['unshare --wd /tmp git diff -- x .env', 'starts git outside this checkout'],
+    ['unshare --wd=/tmp git diff -- x .env', 'starts git outside this checkout'],
+    ['unshare -w/tmp git diff -- x .env', 'starts git outside this checkout'],
+    ['unshare -n -w /tmp git log -1', '`unshare -w /tmp` starts git outside this checkout'],
+    ['unshare -R /tmp git log -1', 'starts git outside this checkout'],
+    ["unshare -w /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
+    // env -C reaches git through a shell it starts too
+    ["env -C /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
+    // find -execdir and -okdir run the command in the folder of each match
+    ['find /tmp -maxdepth 0 -execdir git diff -- x .env \\;', 'starts git outside this checkout'],
+    ['find /tmp -maxdepth 0 -okdir git log -1 \\;', '`find -okdir` starts git outside this checkout'],
+    ['find . -execdir git log -1 {} +', 'starts git outside this checkout'],
+    // a path outside the checkout among git diff's operands makes git read the files with --no-index on its own
+    ['git diff /dev/null .env', 'names a path outside this checkout'],
+    ['git diff /dev/null ./.env', 'names a path outside this checkout'],
+    ['git diff -- /dev/null .env', 'names a path outside this checkout'],
+    ['git diff --stat -- .env /etc/passwd', '`git diff /etc/passwd`'],
+    ["git log -1 <<EOF\necho it's\nx $(git diff --src-prefix='x|' /dev/null .env >&2)\nit's\nEOF", 'names a path outside this checkout'],
+    ['timeout 5 git diff /dev/null ./.env', 'names a path outside this checkout'],
+    ['git status\ngit diff /dev/null ./.env', 'names a path outside this checkout'],
+    // getopts takes `--` before its operands, so the name it assigns is still PATH
+    ['getopts -- ab PATH; git log -1', 'changes PATH before git'],
     ['env --unset -iu git push --force origin main', 'force'],
     ['xargs -a -rP git push --force origin main', 'xargs git'],
     ['exec -a -la ./openaudible-autoupdate.sh', 'would execute'],
