@@ -77,6 +77,11 @@
 //     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
 //     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
 //     refused too; run git from that worktree instead.
+//     So are `unshare -w|--wd|-R|--root DIR` and `find -execdir|-okdir` before
+//     git, which start it in another directory too.
+//   - git diff with an absolute path outside the checkout among its operands
+//     (`git diff /dev/null .env`): git falls back to --no-index on its own and
+//     prints the files. A path inside the checkout is not refused.
 //   - git --shallow-file before the subcommand: it reads a chosen file (.env)
 //     and quotes it in its error.
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
@@ -619,6 +624,24 @@ function gitDirectoryLeaves(args) {
     return null;
 }
 
+// The first absolute-path operand of `git diff` that is not inside the
+// checkout (symlinks resolved), or undefined. Words before `--` that start with
+// `-` are options; everything after `--` is an operand.
+function diffOperandOutside(rest) {
+    const root = checkoutRoot();
+    let options = true;
+    for (const a of rest) {
+        if (options && a === '--') {
+            options = false;
+            continue;
+        }
+        if ((options && a.startsWith('-')) || !a.startsWith('/')) continue;
+        const real = realPathOf(a);
+        if (real !== root && !real.startsWith(`${root}/`)) return a;
+    }
+    return undefined;
+}
+
 // git's global options whose value is the next word.
 const GIT_OPTIONS_WITH_VALUE = ['-C', '-c', '--namespace', '--config-env', '--attr-source'];
 
@@ -696,6 +719,18 @@ function checkGit(args, inlineEnv = {}, exported = {}) {
             `Blocked: \`git ${sub ?? ''} ${refused}\` writes a file, reads outside the repository or runs a program. ` +
                 'Read the output on stdout instead (pipe it, or use the Write tool to save it).'
         );
+    }
+    // `git diff /dev/null .env` (or `-- /dev/null .env`): with a path outside the
+    // repository among its operands git falls back to --no-index on its own and
+    // prints the files, with no flag for the --no-index check above to see.
+    if (sub === 'diff') {
+        const outside = diffOperandOutside(rest);
+        if (outside !== undefined) {
+            return block(
+                `Blocked: \`git diff ${outside}\` names a path outside this checkout; git then falls back to --no-index on its own ` +
+                    'and prints the files it is given (`git diff /dev/null .env`). Name paths inside the checkout.'
+            );
+        }
     }
     if (GIT_UPLOAD_PACK_SUBCOMMANDS.has(sub)) {
         const program = rest.find(
@@ -1162,14 +1197,18 @@ function checkSystemctl(args) {
 
 /**
  * `find ... -exec|-execdir|-ok|-okdir CMD ARGS ;` (or `{} +`) runs CMD for each
- * file: analyse each such command like a segment of its own.
+ * file: analyse each such command like a segment of its own. -execdir and
+ * -okdir run it in the folder that holds each match, which may be outside the
+ * checkout, so a git run by them is read as one started by `env -C DIR`.
  */
 function checkFindExec(args, state) {
     for (let i = 0; i < args.length; i++) {
         if (!FIND_EXEC.includes(args[i])) continue;
         let end = i + 1;
         while (end < args.length && args[end] !== ';' && !(args[end] === '+' && args[end - 1] === '{}')) end++;
-        const r = checkSegment(args.slice(i + 1, end), Object.create(state));
+        const inner = Object.create(state);
+        if ((args[i] === '-execdir' || args[i] === '-okdir') && inner.envMoved === undefined) inner.envMoved = `find ${args[i]}`;
+        const r = checkSegment(args.slice(i + 1, end), inner);
         if (r) return r;
         i = end;
     }
@@ -1519,6 +1558,31 @@ function checkSegment(words, state) {
             if (isAssignment(x)) {
                 const eq = x.indexOf('=');
                 inlineEnv[x.slice(0, eq)] = x.slice(eq + 1);
+            }
+        }
+        // `unshare -w DIR git diff -- x .env` (--wd) starts the command in DIR and
+        // `unshare -R DIR` (--root) in a new root, the same move as `env -C DIR`.
+        // expandWrapperOptions() has split packed options and spelled long ones in full.
+        if (cmd === 'unshare') {
+            const opts = w.slice(1, idx === -1 ? w.length : idx);
+            for (let k = 0; k < opts.length; k++) {
+                const a = opts[k];
+                const separate = a === '-w' || a === '--wd' || a === '-R' || a === '--root';
+                const dir = separate
+                    ? (opts[k + 1] ?? '')
+                    : a.startsWith('--wd=')
+                      ? a.slice(5)
+                      : a.startsWith('--root=')
+                        ? a.slice(7)
+                        : /^-[wR]./.test(a)
+                          ? a.slice(2)
+                          : undefined;
+                if (dir === undefined) continue;
+                const newRoot = a === '-R' || a === '--root' || a.startsWith('--root=') || a.startsWith('-R');
+                if (state.envMoved === undefined && (newRoot || directoryChangeLeaves('cd', [dir], false) !== null)) {
+                    state = Object.assign(Object.create(state), { envMoved: separate ? `unshare ${a} ${dir}` : `unshare ${a}` });
+                }
+                if (separate) k++;
             }
         }
         if (idx === -1) return null;
