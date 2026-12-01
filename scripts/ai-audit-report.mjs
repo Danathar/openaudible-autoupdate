@@ -21,7 +21,8 @@
  *                  Danathar/openaudible-autoupdate (a missing field counts as
  *                  no link). A PR authored by the Hive App also passes with
  *                  its own body line `Refs #N`, `Refs Danathar/<repo>#N` or
- *                  `No issue: <reason>` (outside code fences); the Result
+ *                  one starting `No issue` that gives a reason after a colon,
+ *                  a dash or `because` (outside code fences); the Result
  *                  column says which. Other agent PRs need the closing
  *                  reference.
  *   signature      body has a `-- hive: agent=...` line (the older `— hive:` spelling also counts)
@@ -101,14 +102,16 @@ function* unfencedLines(body) {
 }
 
 const REFS_LINE = /^Refs\s+((?:Danathar\/[A-Za-z0-9._-]+)?#\d+)(?![\w-])/;
-const NO_ISSUE_LINE = /^No issue:\s*\S.*$/;
+// A hyphen is a dash only with space around it, so `follow-up` gives no reason.
+const NO_ISSUE_LINE = /^No issue\b.*?(?:(?:[:\u2013\u2014]|\s--?(?=\s))\s*\S|\bbecause\b\s*\S)/i;
 
 /**
  * What a Hive-App-authored PR body says about its issue, as its own line
  * outside code fences: `Refs #N` / `Refs Danathar/<repo>#N` gives
  * `{kind: 'refs', ref}` (text after the number, such as a reason in
- * parentheses or a dash, is allowed), `No issue: <reason>` gives `{kind: 'no-issue'}`,
- * otherwise null. Prose that merely mentions "refs" does not match.
+ * parentheses or a dash, is allowed), a line starting `No issue` (any case) with
+ * a reason after a colon, a dash or `because` gives `{kind: 'no-issue'}`,
+ * otherwise null. Prose that merely mentions "refs" or "no issue" does not match.
  */
 export function findIssueStatement(body) {
     for (const line of unfencedLines(body)) {
