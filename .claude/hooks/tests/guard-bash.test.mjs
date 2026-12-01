@@ -90,6 +90,11 @@ const allowed = [
     '(( PATH = 1 )); ls',
     // a directory change that stays inside the checkout leaves git's operand checks valid
     'cd tests && git log -1',
+    // a plain git read makes no directory entry, and the project root stays inside after any command
+    'git status && cd tests && git log -1',
+    'mkdir -p b && cd "$CLAUDE_PROJECT_DIR" && git status',
+    // a link with no git after it is not this check's
+    'ln -s / t && cd t && ls',
     'cd ./tests && git log -1',
     'cd "$CLAUDE_PROJECT_DIR" && git log -1',
     'cd ${CLAUDE_PROJECT_DIR} && git log -1',
@@ -595,6 +600,14 @@ const blocked = [
     ['cd tests/dirlink && git status', 'may move the shell out of this checkout'],
     ['CDPATH=/tmp; cd tests && git status', 'may move the shell out of this checkout'],
     ['cd /tmp && bash -c "git status"', 'may move the shell out of this checkout'],
+    // the real path is read before the string runs, so a link the same string makes is followed out
+    ['ln -s / t && cd t && git diff -- x .env', 'may move the shell out of this checkout'],
+    ['ln -s /tmp t; cd t; git diff -- x .env', 'may move the shell out of this checkout'],
+    ['mv tests old && ln -s / tests && cd tests && git log -1', 'may move the shell out of this checkout'],
+    ['ln -s / t && pushd t && git log -1', 'may move the shell out of this checkout'],
+    ['ln -s / t && builtin cd t && git log -1', 'may move the shell out of this checkout'],
+    ['git checkout x -- t && cd t && git log -1', 'may move the shell out of this checkout'],
+    ['git --no-pager log -1 && cd tests && git log -1', 'may move the shell out of this checkout'],
     // arithmetic assigns with no NAME=value word once the operator has spaces round it
     ['(( PATH = 1 )); git log -1', 'changes PATH before git'],
     ['((PATH=1)); git log -1', 'changes PATH before git'],
