@@ -389,6 +389,50 @@ test('a Hive-App PR with a No issue: reason line passes', () => {
     assert.deepEqual(auditPr(noClosing('No issue:')), ['linked-issue']);
 });
 
+test("a Hive-App PR may say No issue in the hive's own words, with a reason", () => {
+    for (const line of [
+        'No issue: found while reading the guard',
+        'No issue was filed here: found while reading the guard',
+        'No issue was filed for this gap because it is a test-only change',
+        'no issue:typo',
+        'NO ISSUE BECAUSE it is a test-only change',
+        'No issue - test-only change',
+        'No issue -- test-only change',
+        'No issue \u2013 test-only change',
+        'No issue\u2014test-only change',
+    ]) {
+        assert.deepEqual(findIssueStatement(line), { kind: 'no-issue' }, line);
+        assert.deepEqual(auditPr(noClosing(line)), [], line);
+    }
+});
+
+test('No issue without a reason, mid-sentence or in a code fence is still flagged', () => {
+    for (const body of [
+        'No issue',
+        'No issue.',
+        'No issue was filed for this gap',
+        'No issue was filed for this gap because',
+        'No issue -',
+        'No issue was filed for this follow-up',
+        'No issues: two were filed',
+        'There is no issue with this.',
+        'There is no issue here: it works.',
+        '```\nNo issue was filed here: example\n```',
+    ]) {
+        assert.equal(findIssueStatement(body), null, body);
+        assert.deepEqual(auditPr(noClosing(body)), ['linked-issue'], body);
+    }
+});
+
+test('a non-Hive agent PR with the new No issue wording is still flagged', () => {
+    for (const line of [
+        'No issue was filed here: x',
+        'No issue was filed for this gap because x',
+    ]) {
+        assert.deepEqual(auditPr(noClosing(line, 'Danathar')), ['linked-issue'], line);
+    }
+});
+
 test('a closing reference still passes and shows plain ok', () => {
     assert.deepEqual(auditPr(pr()), []);
     assert.equal(issueLink(pr()), 'closes');
