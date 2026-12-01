@@ -396,6 +396,8 @@ test("a Hive-App PR may say No issue in the hive's own words, with a reason", ()
         'No issue was filed for this gap because it is a test-only change',
         'no issue:typo',
         'NO ISSUE BECAUSE it is a test-only change',
+        'No issue was filed because  two spaces come before the reason',
+        'No issue was filed because, being test-only, none was needed',
         'No issue - test-only change',
         'No issue -- test-only change',
         'No issue \u2013 test-only change',
