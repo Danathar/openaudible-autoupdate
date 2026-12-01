@@ -72,7 +72,10 @@
 //     ran outside any repository, fell back to --no-index on its own and printed
 //     the file. It is the shell's spelling of `git -C DIR`. `cd tests && git log`
 //     and `cd "$CLAUDE_PROJECT_DIR" && git log` still run. With CDPATH set or
-//     assigned, a relative name that does not start with `./` leaves too.
+//     assigned, a relative name that does not start with `./` leaves too, and so
+//     does one after any earlier command that is no cd or plain git status, diff,
+//     log or show: `ln -s / t && cd t && git diff -- x .env` follows a link the
+//     disk read could not see yet.
 //   - git -C DIR (each one, chained) and env -C / --chdir DIR before git, read
 //     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
 //     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
@@ -591,7 +594,16 @@ function realPathOf(target) {
 // and every `popd`, which returns to a directory the string does not name. With
 // CDPATH set, bash searches it for a relative name that does not start with
 // `./`, so such names leave too.
-function directoryChangeLeaves(cmd, args, cdpath) {
+//
+// `changed` is set once an earlier command of the same string has run that is
+// neither a directory change nor a plain git read (see treeReader()). The real
+// path is read from the disk as it is before the string runs, so
+// `ln -s / t && cd t` resolved `t` as a missing name inside the checkout while
+// bash followed the link the string had just made. Any earlier command may
+// make, rename or replace a directory (`ln -s`, `mv`, `cp -s`, a checkout), so
+// after one a relative operand leaves too; the project root, spelled literally
+// or as `$CLAUDE_PROJECT_DIR`, still stays.
+function directoryChangeLeaves(cmd, args, cdpath, changed = false) {
     if (cmd !== 'cd' && cmd !== 'pushd' && cmd !== 'popd') return null;
     const shown = [cmd, ...args].join(' ');
     if (cmd === 'popd' || args.length !== 1) return shown;
@@ -600,9 +612,19 @@ function directoryChangeLeaves(cmd, args, cdpath) {
     if (!target || /^[-+~]/.test(target) || /[$`*?[\\{}!'"]/.test(target)) return shown;
     const root = checkoutRoot();
     if (target.startsWith('/')) return realPathOf(target) === root ? null : shown;
-    if (target.split('/').includes('..') || (cdpath && !target.startsWith('./'))) return shown;
+    if (changed || target.split('/').includes('..') || (cdpath && !target.startsWith('./'))) return shown;
     const resolved = realPathOf(join(root, target));
     return resolved === root || resolved.startsWith(`${root}/`) ? null : shown;
+}
+
+// The git subcommands settings.json allows that make, rename and remove no
+// directory entry. Only the subcommand as git's first word counts: a global
+// option ahead of it, or any other subcommand (`git checkout` writes a
+// committed symlink into the tree), is read as one that may.
+const TREE_READING_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'show']);
+
+function treeReader(cmd, args) {
+    return cmd === 'git' && TREE_READING_GIT_SUBCOMMANDS.has(args[0]);
 }
 
 // The first `-C DIR` among git's global options that may leave the checkout,
@@ -1672,8 +1694,11 @@ function checkSegment(words, state) {
         return null;
     }
     // `cd /tmp && git diff -- x .env`: see directoryChangeLeaves().
-    const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env);
+    const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env, state.changed === true);
     if (moved !== null && state.leftCheckout === undefined) state.leftCheckout = moved;
+    // A command that is no directory change or plain git read may have made the
+    // directory a later cd names, which the disk read there cannot see yet.
+    if (!['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, args)) state.changed = true;
     if (cmd === 'gh') {
         const envRepo = inlineEnv.GH_REPO ?? state.exportedGhRepo ?? null;
         return checkGh(args, envRepo);
