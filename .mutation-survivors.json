@@ -217,6 +217,41 @@
             "original": "/^-C./",
             "replacement": "/-C./",
             "reason": "Harmless over-refusal in the env -C refusal: the unanchored pattern also matches an env word with -C past its start, such as `--C/tmp` (env rejects it as an unrecognized option) or the value of `--argv0=x-C/tmp`; the directory then read starts with `-`, so the command is refused, never allowed."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "options && a === '--'",
+            "replacement": "false",
+            "reason": "Equivalent in diffOperandOutside(): every option word starts with `-`, so `!a.startsWith('/')` already skips it, and a word after `--` that starts with `-` is skipped by the same test; the options flag never changes which operands are read. With `--` no longer ending the options, the `--` word itself is skipped as one that does not start with `/`."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "options && a.startsWith('-')",
+            "replacement": "false",
+            "reason": "Equivalent in diffOperandOutside(): every option word starts with `-`, so `!a.startsWith('/')` already skips it, and a word after `--` that starts with `-` is skipped by the same test; the options flag never changes which operands are read."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "(options && a.startsWith('-')) || !a.startsWith('/')",
+            "replacement": "false",
+            "reason": "Harmless over-refusal in diffOperandOutside(): every operand, relative ones and options included, is then resolved and checked. A relative word resolves inside the checkout unless it climbs out with `..` or through a link, and then the command is refused, never allowed."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "LogicalOperator",
+            "original": "(options && a.startsWith('-')) || !a.startsWith('/')",
+            "replacement": "options && a.startsWith('-') && !a.startsWith('/')",
+            "reason": "Harmless over-refusal in diffOperandOutside(): only option words are still skipped, so relative operands are resolved and checked too. A relative word resolves inside the checkout unless it climbs out with `..` or through a link, and then the command is refused, never allowed."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^-[wR]./",
+            "replacement": "/-[wR]./",
+            "reason": "Harmless over-refusal in the unshare -w/-R refusal: the unanchored pattern also matches an unshare word with -w or -R past its start; the directory then read is checked like any other and can only add a refusal, never remove one, since an earlier match is kept."
         }
     ]
 }

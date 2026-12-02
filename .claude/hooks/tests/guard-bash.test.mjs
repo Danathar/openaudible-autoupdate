@@ -92,6 +92,12 @@ const allowed = [
     'cd tests && git log -1',
     // a plain git read makes no directory entry, and the project root stays inside after any command
     'git status && cd tests && git log -1',
+    'git diff --stat && cd tests && git log -1',
+    'git log -1 && cd tests && git status',
+    'git show HEAD && cd tests && git log -1',
+    // a directory change is not a command that may make the directory a later cd names
+    'cd tests && cd stubs && git log -1',
+    'pushd tests && cd stubs && git log -1',
     'mkdir -p b && cd "$CLAUDE_PROJECT_DIR" && git status',
     // a link with no git after it is not this check's
     'ln -s / t && cd t && ls',
@@ -418,6 +424,17 @@ const allowed = [
     'git diff HEAD~1 HEAD',
     'git diff -- README.md tests/unit',
     `git diff -- ${PROJECT}/tests`,
+    // the checkout root itself is inside it, and only git diff's operands are read this way
+    `git diff -- ${PROJECT}`,
+    'git log -1 -- /tmp',
+    // a working directory inside the checkout, in each spelling unshare takes
+    'unshare -w tests git log -1',
+    'unshare --wd=tests git log -1',
+    'unshare -wtests git log -1',
+    // only unshare's own options are read: git's -R after it reverses the diff
+    'unshare -r git log -p -R -1',
+    // another program's -R is not unshare's
+    'chrt -R -f 1 git log -1',
     // git -C into the checkout stays inside it, one -C or chained
     'git -C tests log -1',
     'git -C ./tests diff -- a b',
@@ -608,6 +625,8 @@ const blocked = [
     ['ln -s / t && builtin cd t && git log -1', 'may move the shell out of this checkout'],
     ['git checkout x -- t && cd t && git log -1', 'may move the shell out of this checkout'],
     ['git --no-pager log -1 && cd tests && git log -1', 'may move the shell out of this checkout'],
+    // only git's own read subcommands count as plain reads, not another program given the same word
+    ['mv show t && cd t && git log -1', 'may move the shell out of this checkout'],
     // arithmetic assigns with no NAME=value word once the operator has spaces round it
     ['(( PATH = 1 )); git log -1', 'changes PATH before git'],
     ['((PATH=1)); git log -1', 'changes PATH before git'],
@@ -1206,12 +1225,24 @@ const blocked = [
     ['unshare -n -w /tmp git log -1', '`unshare -w /tmp` starts git outside this checkout'],
     ['unshare -R /tmp git log -1', 'starts git outside this checkout'],
     ["unshare -w /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
+    // a new root is refused even when it is a directory inside the checkout, in every spelling
+    ['unshare -R tests git log -1', '`unshare -R tests` starts git outside this checkout'],
+    ['unshare --root tests git log -1', '`unshare --root tests` starts git outside this checkout'],
+    ['unshare --root=tests git log -1', '`unshare --root=tests` starts git outside this checkout'],
+    ['unshare -Rtests git log -1', '`unshare -Rtests` starts git outside this checkout'],
+    // an attached value takes no word with it, so the option after it is still read
+    ['unshare --wd=tests -w /tmp git diff -- x .env', '`unshare -w /tmp` starts git outside this checkout'],
+    ['unshare --wd=/tmp git log -1', '`unshare --wd=/tmp` starts git outside this checkout'],
+    // the first directory option that leaves is the one named
+    ['unshare -w /tmp -R /etc git log -1', '`unshare -w /tmp` starts git outside this checkout'],
     // env -C reaches git through a shell it starts too
     ["env -C /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
     // find -execdir and -okdir run the command in the folder of each match
     ['find /tmp -maxdepth 0 -execdir git diff -- x .env \\;', 'starts git outside this checkout'],
     ['find /tmp -maxdepth 0 -okdir git log -1 \\;', '`find -okdir` starts git outside this checkout'],
     ['find . -execdir git log -1 {} +', 'starts git outside this checkout'],
+    // a directory change before find is the one named
+    ['env -C /tmp find . -execdir git log -1 \\;', '`env -C /tmp` starts git outside this checkout'],
     // a path outside the checkout among git diff's operands makes git read the files with --no-index on its own
     ['git diff /dev/null .env', 'names a path outside this checkout'],
     ['git diff /dev/null ./.env', 'names a path outside this checkout'],
