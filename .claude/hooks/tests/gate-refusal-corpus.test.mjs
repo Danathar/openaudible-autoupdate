@@ -30,13 +30,13 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // is the plain-file read behind plain-file-two-operands, plain-file-after-dashdash
 // and every row that wraps `git diff /dev/null ./.env` (a later line, a wrapper,
 // a command string, a wildcard or extglob name), so none of those is a gap now.
+// An operand starting with `~` counts as outside too, so tilde-operand is no gap.
 const KNOWN_GAPS = new Set([
     'redirect-write',
     'redirect-write-before-command',
     'stdin-redirect',
     'brace-expansion',
     'brace-expansion-flag',
-    'tilde-operand',
     'command-substitution',
     'backtick-substitution',
 ]);

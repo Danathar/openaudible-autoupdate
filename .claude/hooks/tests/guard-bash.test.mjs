@@ -426,6 +426,15 @@ const allowed = [
     `git diff -- ${PROJECT}/tests`,
     // the checkout root itself is inside it, and only git diff's operands are read this way
     `git diff -- ${PROJECT}`,
+    // a relative operand read from the root that stays inside, and revisions, which resolve inside too
+    'git diff -- tests/../README.md',
+    'git diff ./README.md tests/unit',
+    'git diff main..HEAD',
+    'git diff HEAD~1 -- .',
+    // a `~` that is not the first character is a revision suffix, not a home folder
+    'git diff HEAD~2 HEAD~1',
+    // an option word is not an operand, even when it holds a `..` path
+    'git diff --relative=tests/.. HEAD~1',
     'git log -1 -- /tmp',
     // a working directory inside the checkout, in each spelling unshare takes
     'unshare -w tests git log -1',
@@ -1248,6 +1257,22 @@ const blocked = [
     ['git diff /dev/null ./.env', 'names a path outside this checkout'],
     ['git diff -- /dev/null .env', 'names a path outside this checkout'],
     ['git diff --stat -- .env /etc/passwd', '`git diff /etc/passwd`'],
+    // the same read with the outside path written relative or with ~ (#249)
+    ['git diff ../outside.txt .env', '`git diff ../outside.txt`'],
+    ['git diff -- ../../../../etc/hostname README.md', '`git diff ../../../../etc/hostname`'],
+    ['git diff --stat ../x README.md', '`git diff ../x`'],
+    ['git diff -- tests/../../x .env', '`git diff tests/../../x`'],
+    ['git diff .. .env', '`git diff ..`'],
+    ['git diff -- ~/.bashrc README.md', '`git diff ~/.bashrc`'],
+    ['git diff ~ .env', '`git diff ~`'],
+    ['git diff -- README.md ~root/.profile', '`git diff ~root/.profile`'],
+    // a relative operand through a link out of the checkout
+    ['git diff -- tests/dirlink/sudo .env', '`git diff tests/dirlink/sudo`'],
+    // an option-looking word after -- is an operand
+    ['git diff -- -x ../y', '`git diff ../y`'],
+    // read from the root even after a cd below it: refused, never read as inside
+    ['cd tests && git diff ../../x .env', '`git diff ../../x`'],
+    ['timeout 5 git diff ../x .env', 'names a path outside this checkout'],
     ["git log -1 <<EOF\necho it's\nx $(git diff --src-prefix='x|' /dev/null .env >&2)\nit's\nEOF", 'names a path outside this checkout'],
     ['timeout 5 git diff /dev/null ./.env', 'names a path outside this checkout'],
     ['git status\ngit diff /dev/null ./.env', 'names a path outside this checkout'],

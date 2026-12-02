@@ -223,28 +223,14 @@
             "mutator": "ConditionalExpression",
             "original": "options && a === '--'",
             "replacement": "false",
-            "reason": "Equivalent in diffOperandOutside(): every option word starts with `-`, so `!a.startsWith('/')` already skips it, and a word after `--` that starts with `-` is skipped by the same test; the options flag never changes which operands are read. With `--` no longer ending the options, the `--` word itself is skipped as one that does not start with `/`."
+            "reason": "Equivalent in diffOperandOutside(): with `--` no longer ending the options, the `--` word and any later word starting with `-` are skipped as options instead of read as operands, and such a word can start with neither `~` nor `/`, so read from the project root it would have resolved inside the checkout unless it held a `..` segment of its own (`-x/../../y`), which only refuses more; every other operand is read the same."
         },
         {
             "file": ".claude/hooks/guard-bash.mjs",
             "mutator": "ConditionalExpression",
             "original": "options && a.startsWith('-')",
             "replacement": "false",
-            "reason": "Equivalent in diffOperandOutside(): every option word starts with `-`, so `!a.startsWith('/')` already skips it, and a word after `--` that starts with `-` is skipped by the same test; the options flag never changes which operands are read."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "ConditionalExpression",
-            "original": "(options && a.startsWith('-')) || !a.startsWith('/')",
-            "replacement": "false",
-            "reason": "Harmless over-refusal in diffOperandOutside(): every operand, relative ones and options included, is then resolved and checked. A relative word resolves inside the checkout unless it climbs out with `..` or through a link, and then the command is refused, never allowed."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "LogicalOperator",
-            "original": "(options && a.startsWith('-')) || !a.startsWith('/')",
-            "replacement": "options && a.startsWith('-') && !a.startsWith('/')",
-            "reason": "Harmless over-refusal in diffOperandOutside(): only option words are still skipped, so relative operands are resolved and checked too. A relative word resolves inside the checkout unless it climbs out with `..` or through a link, and then the command is refused, never allowed."
+            "reason": "Harmless over-refusal in diffOperandOutside(): option words are then read as paths from the project root too. A word starting with `-` starts with neither `~` nor `/`, so it resolves inside the checkout unless it holds a `..` segment of its own (`-X/../../y`), and then the command is refused, never allowed."
         },
         {
             "file": ".claude/hooks/guard-bash.mjs",
