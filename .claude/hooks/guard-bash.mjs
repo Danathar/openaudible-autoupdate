@@ -82,9 +82,11 @@
 //     refused too; run git from that worktree instead.
 //     So are `unshare -w|--wd|-R|--root DIR` and `find -execdir|-okdir` before
 //     git, which start it in another directory too.
-//   - git diff with an absolute path outside the checkout among its operands
-//     (`git diff /dev/null .env`): git falls back to --no-index on its own and
-//     prints the files. A path inside the checkout is not refused.
+//   - git diff with a path outside the checkout among its operands, written
+//     absolute, relative (`../x`, read from the project root) or with `~`
+//     (`git diff /dev/null .env`, `git diff ../x .env`): git falls back to
+//     --no-index on its own and prints the files. A path inside the checkout
+//     is not refused.
 //   - git --shallow-file before the subcommand: it reads a chosen file (.env)
 //     and quotes it in its error.
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
@@ -646,9 +648,14 @@ function gitDirectoryLeaves(args) {
     return null;
 }
 
-// The first absolute-path operand of `git diff` that is not inside the
-// checkout (symlinks resolved), or undefined. Words before `--` that start with
-// `-` are options; everything after `--` is an operand.
+// The first operand of `git diff` that names a path outside the checkout
+// (symlinks resolved), or undefined. Words before `--` that start with `-` are
+// options; everything after `--` is an operand. A word starting with `~` is one
+// bash expands to a home folder (`git diff -- ~/.bashrc README.md`). Any other
+// word is read as a path from the project root, so `../x` and `a/../../x` count
+// as well as `/x`: from a folder below the root a `..` climbs out no sooner, so
+// `cd tests && git diff ../README.md` is refused (run it from the root), never
+// read as inside. A revision (`HEAD~1`, `main..feature`) resolves inside.
 function diffOperandOutside(rest) {
     const root = checkoutRoot();
     let options = true;
@@ -657,8 +664,9 @@ function diffOperandOutside(rest) {
             options = false;
             continue;
         }
-        if ((options && a.startsWith('-')) || !a.startsWith('/')) continue;
-        const real = realPathOf(a);
+        if (options && a.startsWith('-')) continue;
+        if (a.startsWith('~')) return a;
+        const real = realPathOf(resolve(root, a));
         if (real !== root && !real.startsWith(`${root}/`)) return a;
     }
     return undefined;
