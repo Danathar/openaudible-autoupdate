@@ -82,6 +82,15 @@
 //     refused too; run git from that worktree instead.
 //     So are `unshare -w|--wd|-R|--root DIR` and `find -execdir|-okdir` before
 //     git, which start it in another directory too.
+//   - git run behind `systemd-run`, whatever its arguments: it starts git as a
+//     service, in the home folder unless `--working-directory=` or
+//     `-p WorkingDirectory=` names another, and without this session's
+//     environment, so `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519`
+//     printed both files.
+//   - any git when the session already sits outside the checkout: the Bash tool
+//     keeps a `cd` from an earlier call and sends that directory as the
+//     payload's `cwd`. Commands that run no git (`cd "$CLAUDE_PROJECT_DIR"`,
+//     `ls`) still run from there.
 //   - git diff with a path outside the checkout among its operands, written
 //     absolute, relative (`../x`, read from the project root) or with `~`
 //     (`git diff /dev/null .env`, `git diff ../x .env`): git falls back to
@@ -1722,6 +1731,28 @@ function checkSegment(words, state) {
                     'checkout (`cd tests`) is not refused; otherwise run git from the checkout and name the paths.'
             );
         }
+        // The session already sits outside the checkout; see sessionState().
+        if (state.sessionOutside !== undefined) {
+            return block(
+                `Blocked: the session's working directory, ${state.sessionOutside}, is outside this checkout, so git ` +
+                    'would run there, and every operand check here resolves paths against the checkout: from a ' +
+                    'directory outside any repository `git diff -- notes.txt .env` falls back to --no-index on its own ' +
+                    'and prints both files. The Bash tool keeps a `cd` from an earlier call, so this is the same ' +
+                    'directory change as `cd /some/dir && git diff`, made in another call. Run `cd "$CLAUDE_PROJECT_DIR"` ' +
+                    'as a call of its own first, then run the command.'
+            );
+        }
+        // `systemd-run` starts git as a service; see the systemd-run case below.
+        if (state.serviceRun) {
+            return block(
+                'Blocked: `systemd-run` starts git as a service of the service manager: in the home folder unless ' +
+                    '`--working-directory=` or `-p WorkingDirectory=` names another, and without this session\'s ' +
+                    'environment, the GIT_CONFIG_* settings env in .claude/settings.json included. Every operand check ' +
+                    'here resolves paths against the checkout, so `systemd-run --user -P git diff -- .bashrc ' +
+                    '.ssh/id_ed25519` passed as two in-tree operands, then git ran outside any repository, fell back ' +
+                    'to --no-index on its own and printed both files. Run git from the checkout without systemd-run.'
+            );
+        }
         if (state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) return blockGitPath('PATH=... git');
         const refusal = checkGit(args, inlineEnv, state.exportedEnv ?? {});
         if (refusal) return refusal;
@@ -1844,11 +1875,22 @@ function checkSegment(words, state) {
     if (cmd === 'find') return checkFindExec(args, nested());
     if (cmd === 'systemd-run' || cmd === 'flatpak-spawn') {
         // They run a command outside this shell's PATH and cwd: look through to it,
-        // always as a real (non-stubbed) run.
+        // always as a real (non-stubbed) run. `systemd-run` starts it as a
+        // service, in the home folder unless `--working-directory=` or
+        // `-p WorkingDirectory=` names another, and without this session's
+        // environment (`--setenv=HOME=DIR` plants one), so git behind it is
+        // refused whatever its arguments are. Its options are not modelled:
+        // every later word naming a command this hook checks, and every command
+        // string, is checked as well, as behind a program no rule lists.
         const at = args.findIndex((a) => isScriptName(a) || LOOKTHROUGH.has(basename(a)));
+        const real = Object.assign(Object.create(state), { noStubs: true, exportedPath: undefined });
+        if (cmd === 'systemd-run') real.serviceRun = true;
         if (at !== -1) {
-            const real = Object.assign(Object.create(state), { noStubs: true, exportedPath: undefined });
             const r = checkSegment(args.slice(at), real);
+            if (r) return r;
+        }
+        if (cmd === 'systemd-run') {
+            const r = checkUnlistedProgram(w, inlineEnv, real);
             if (r) return r;
         }
         const target = args.find((a) => a.includes(SCRIPT));
@@ -1898,6 +1940,22 @@ export function checkCommand(command, state = {}) {
 // Entry point
 // ---------------------------------------------------------------------------
 
+// The state a command starts from, read from the hook payload. The Bash tool
+// keeps a `cd` from an earlier call and sends the directory it is in as the
+// payload's `cwd`. When that directory is outside the checkout, git runs there
+// and every operand check here resolves paths against the wrong directory:
+// outside any repository `git diff -- notes.txt .env` falls back to --no-index
+// on its own and prints both files. It is the same move as `cd /some/dir && git
+// diff`, made in an earlier call, so every git in the string is refused (see
+// checkSegment()). No `cwd`, the root or a directory inside it starts clean.
+function sessionState(payload) {
+    const where = payload?.cwd;
+    if (typeof where !== 'string' || !where) return {};
+    const root = checkoutRoot();
+    const session = realPathOf(where);
+    return session === root || session.startsWith(`${root}/`) ? {} : { sessionOutside: where };
+}
+
 export function main(check = checkCommand, budgetMs = BUDGET_MS) {
     // Claude Code blocks only on exit 2; any other failure (an uncaught
     // exception exits 1) lets the command run. So nothing may escape this function.
@@ -1914,7 +1972,7 @@ export function main(check = checkCommand, budgetMs = BUDGET_MS) {
         if (typeof command !== 'string' || !command.trim()) process.exit(0);
 
         startBudget(budgetMs);
-        const result = check(command);
+        const result = check(command, sessionState(payload));
         if (result) {
             process.stderr.write(`guard-bash: ${result.reason}\n`);
             process.exit(2);
