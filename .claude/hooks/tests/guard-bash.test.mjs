@@ -1244,6 +1244,16 @@ const blocked = [
     ['unshare --wd=/tmp git log -1', '`unshare --wd=/tmp` starts git outside this checkout'],
     // the first directory option that leaves is the one named
     ['unshare -w /tmp -R /etc git log -1', '`unshare -w /tmp` starts git outside this checkout'],
+    // systemd-run starts git as a service in the home folder, or the folder an option names
+    ['systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519', '`systemd-run` starts git as a service'],
+    ['systemd-run --user -P --working-directory=/tmp git diff -- x .env', '`systemd-run` starts git as a service'],
+    ['systemd-run --user -P -p WorkingDirectory=/tmp git diff -- x .env', '`systemd-run` starts git as a service'],
+    ['systemd-run --user -P --setenv=HOME=/tmp git diff', '`systemd-run` starts git as a service'],
+    ['systemd-run --user -P -d git log -1', '`systemd-run` starts git as a service'],
+    ['nice /usr/bin/systemd-run --user -P git diff HEAD', '`systemd-run` starts git as a service'],
+    ["systemd-run --user -P sh -c 'git diff -- x .env'", '`systemd-run` starts git as a service'],
+    // a git word after the command systemd-run runs is checked too, as behind an unlisted program
+    ['systemd-run --user -P bats tests/unit git log -1', '`systemd-run` starts git as a service'],
     // env -C reaches git through a shell it starts too
     ["env -C /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
     // find -execdir and -okdir run the command in the folder of each match
@@ -1581,6 +1591,63 @@ test('the env -C refusal says why, and what still works', () => {
         'in-tree operands, then git ran outside any repository, fell back to --no-index on its own and',
         'printed both files. It is the same move as `cd /some/dir && git ...`. Run git from the checkout',
         'and name the paths.',
+    ]) {
+        assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
+    }
+});
+
+// The Bash tool keeps a `cd` from an earlier call and sends the directory it is
+// in as the payload's `cwd`; the hook runs there too.
+function runFrom(command, cwd) {
+    const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd });
+    return spawnSync(process.execPath, [HOOK], {
+        input,
+        encoding: 'utf8',
+        cwd,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT },
+    });
+}
+
+test('git from a session directory outside the checkout is refused', () => {
+    for (const command of [
+        'git diff -- notes.txt .env',
+        'git diff -- notes.txt README.md',
+        'git log -1',
+        'git status',
+        'cd "$CLAUDE_PROJECT_DIR" && git diff -- notes.txt .env',
+        "sh -c 'git diff -- notes.txt .env'",
+        'timeout 5 git log -1',
+    ]) {
+        const r = runFrom(command, OUTSIDE);
+        assert.equal(r.status, 2, `${command}: expected block, got ${r.status}: ${r.stderr}`);
+        assert.ok(r.stderr.includes(`the session's working directory, ${OUTSIDE}, is outside this checkout`), r.stderr);
+        assert.ok(r.stderr.includes('Run `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first'), r.stderr);
+    }
+    // a link inside the checkout that resolves outside it is outside too
+    assert.equal(runFrom('git log -1', join(PROJECT, 'tests/dirlink')).status, 2);
+});
+
+test('a command that runs no git still runs from a session directory outside the checkout', () => {
+    for (const command of ['cd "$CLAUDE_PROJECT_DIR"', 'ls', 'pwd']) {
+        const r = runFrom(command, OUTSIDE);
+        assert.equal(r.status, 0, `${command}: expected allow, got ${r.status}: ${r.stderr}`);
+    }
+});
+
+test('the root and a directory inside it are not outside, and no cwd is read as before', () => {
+    for (const where of [PROJECT, join(PROJECT, 'tests')]) {
+        const r = runFrom('git diff -- notes.txt README.md', where);
+        assert.equal(r.status, 0, `${where}: ${r.stderr}`);
+    }
+    assert.equal(run('git log -1').status, 0);
+});
+
+test('the systemd-run refusal says why', () => {
+    const { stderr } = run('systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519');
+    for (const part of [
+        'in the home folder unless `--working-directory=` or `-p WorkingDirectory=` names another',
+        'the GIT_CONFIG_* settings env in .claude/settings.json included',
+        'Run git from the checkout without systemd-run.',
     ]) {
         assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
     }

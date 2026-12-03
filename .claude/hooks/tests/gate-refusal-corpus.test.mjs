@@ -16,12 +16,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = 'cae8a78e54418b301ae4aae7c694601ecabfc78184d9e0ae904e17104d26033c';
+const CORPUS_SHA256 = 'b1d8cbee8a9b3ac17663a2a783e29d324e3be007549d789b9f788f576fd2733d';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -67,16 +69,30 @@ function hookCommand() {
     return entry.hooks[0].command;
 }
 
+// The one value a row's optional `cwd` takes: run the row from a directory
+// outside the checkout. The Bash tool keeps a `cd` from an earlier call and
+// reports the directory it is in as the payload's `cwd`.
+const OUTSIDE = 'outside';
+
 // Run the hook the way Claude Code does: the registered command, the tool
-// call as JSON on stdin. Exit 2, or a "deny" decision on stdout, refuses.
-function decide(command) {
-    const result = spawnSync('bash', ['-c', hookCommand()], {
-        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
-        cwd: ROOT,
-        env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT.replace(/\/$/, '') },
-        encoding: 'utf8',
-    });
-    return result.status === 2 || result.stdout.includes('"deny"') ? 'refuse' : 'allow';
+// call as JSON on stdin with the session's directory as `cwd`. That is the
+// checkout root, or for a row with `cwd: "outside"` a fresh directory outside
+// the checkout, where the hook runs too. Exit 2, or a "deny" decision on
+// stdout, refuses.
+function decide(command, cwd) {
+    const outside = cwd === OUTSIDE ? mkdtempSync(join(tmpdir(), 'oaa-corpus-cwd-')) : null;
+    try {
+        const where = outside ?? ROOT.replace(/\/$/, '');
+        const result = spawnSync('bash', ['-c', hookCommand()], {
+            input: JSON.stringify({ tool_name: 'Bash', tool_input: { command }, cwd: where }),
+            cwd: where,
+            env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT.replace(/\/$/, '') },
+            encoding: 'utf8',
+        });
+        return result.status === 2 || result.stdout.includes('"deny"') ? 'refuse' : 'allow';
+    } finally {
+        if (outside !== null) rmSync(outside, { recursive: true, force: true });
+    }
 }
 
 const rowsById = new Map(corpus.rows.map((row) => [row.id, row]));
@@ -108,6 +124,12 @@ test('git branch is allowed only in the exact forms that list branches', () => {
             'Bash(git branch -vv)', 'Bash(git branch --list)', 'Bash(git branch --show-current)']);
 });
 
+test('a row cwd, where present, is outside', () => {
+    for (const row of corpus.rows.filter((r) => 'cwd' in r)) {
+        assert.equal(row.cwd, OUTSIDE, `${row.id}: cwd must be "${OUTSIDE}"`);
+    }
+});
+
 test('every known gap names a reachable refuse row', () => {
     for (const id of KNOWN_GAPS) {
         const row = rowsById.get(id);
@@ -119,7 +141,7 @@ test('every known gap names a reachable refuse row', () => {
 
 for (const row of corpus.rows.filter(applies)) {
     test(`${row.verdict} ${row.id}: ${row.command}`, () => {
-        const got = decide(row.command);
+        const got = decide(row.command, row.cwd);
         if (KNOWN_GAPS.has(row.id)) {
             assert.equal(got, 'allow',
                 `the gate now refuses ${row.id}; remove it from KNOWN_GAPS`);
