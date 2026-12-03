@@ -212,7 +212,7 @@
 ## 1. Threat model
   prose: narrative: threat model
 ### 1.1 The install path
-  prose: unchecked: the order of checks before dnf install and the options the updater passes
+  prose: unchecked: the order of checks before dnf install and the options the updater passes; scripts/tests/gate-refusal-docs.test.mjs only requires keywords for each class of command the guard hook refuses
 ### 1.2 Manifest fields are untrusted
   joined: scripts/tests/updater-steps-docs.test.mjs
 ### 1.3 Findings for the owner
@@ -224,7 +224,7 @@
 ## 4. Repository target
   prose: unchecked: what policies/repo-target.json requires and which files it covers
 ## 5. Workflow tokens and CI
-  prose: unchecked: workflow permissions and which jobs run untrusted code
+  prose: unchecked: workflow permissions and which jobs run untrusted code; scripts/tests/gate-refusal-docs.test.mjs only requires the labels renovate.json applies and their update types
 ## 6. What agents must never do
   joined: scripts/tests/agent-boundary-lists.test.mjs
 ## 7. When unsure
