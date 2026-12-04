@@ -1622,6 +1622,13 @@ test('git from a session directory outside the checkout is refused', () => {
         assert.equal(r.status, 2, `${command}: expected block, got ${r.status}: ${r.stderr}`);
         assert.ok(r.stderr.includes(`the session's working directory, ${OUTSIDE}, is outside this checkout`), r.stderr);
         assert.ok(r.stderr.includes('Run `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first'), r.stderr);
+        for (const part of [
+            'would run there, and every operand check here resolves paths against the checkout: from a directory',
+            'outside any repository `git diff -- notes.txt .env` falls back to --no-index on its own and prints',
+            'both files. The Bash tool keeps a `cd` from an earlier call, so this is the same directory change',
+        ]) {
+            assert.ok(r.stderr.includes(part), `stderr should mention ${part}: ${r.stderr}`);
+        }
     }
     // a link inside the checkout that resolves outside it is outside too
     assert.equal(runFrom('git log -1', join(PROJECT, 'tests/dirlink')).status, 2);
@@ -1642,11 +1649,27 @@ test('the root and a directory inside it are not outside, and no cwd is read as 
     assert.equal(run('git log -1').status, 0);
 });
 
+test('a cwd that is not a non-empty string is read as no cwd', () => {
+    // Claude Code sends a string; anything else starts clean, as a missing cwd does.
+    for (const cwd of [5, ['/tmp'], { path: '/tmp' }, '']) {
+        const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git log -1' }, cwd });
+        const r = spawnSync(process.execPath, [HOOK], {
+            input,
+            encoding: 'utf8',
+            cwd: PROJECT,
+            env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT },
+        });
+        assert.equal(r.status, 0, `${JSON.stringify(cwd)}: ${r.stderr}`);
+    }
+});
+
 test('the systemd-run refusal says why', () => {
     const { stderr } = run('systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519');
     for (const part of [
         'in the home folder unless `--working-directory=` or `-p WorkingDirectory=` names another',
         'the GIT_CONFIG_* settings env in .claude/settings.json included',
+        'here resolves paths against the checkout, so `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519`',
+        'passed as two in-tree operands, then git ran outside any repository, fell back to --no-index',
         'Run git from the checkout without systemd-run.',
     ]) {
         assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
