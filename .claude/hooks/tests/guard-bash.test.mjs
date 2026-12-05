@@ -1859,6 +1859,8 @@ test('an array assignment list is read as words, not a subshell', () => {
         'x=($(./openaudible-autoupdate.sh))',
         // a list this hook cannot read with certainty keeps the stricter reading
         'x=(${y} "$(git log -1)")',
+        // an ANSI-C string's \' does not end it, so its quoted ` x=(` is not a list
+        ": $'\\'' ' x=(' ; git log --output=x -1 ; : ')'",
     ]) {
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);

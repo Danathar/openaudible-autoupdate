@@ -1943,12 +1943,13 @@ function checkSegment(words, state) {
  * leaves the working directory unknown. The elements are words, not
  * commands; the substitutions in them are still read from the original line
  * by extractSubstitutions(). Only a list this function can read with
- * certainty is removed: a line holding a here-document or a `#`, or a list
+ * certainty is removed: a line holding a here-document, a `#` or an ANSI-C
+ * `$'...'` string (whose `\'` escape this scan does not model), or a list
  * holding a newline, an operator, a nested `(`, `${` or an unclosed quote,
  * is returned unchanged, which keeps the earlier, stricter reading.
  */
 export function withoutArrayLists(command) {
-    if (!command.includes('=(') || command.includes('<<') || command.includes('#')) return command;
+    if (!command.includes('=(') || command.includes('<<') || command.includes('#') || command.includes("$'")) return command;
     // Skip a quoted string, backtick string or `$(...)` starting at i; returns
     // the index after it, i itself if none starts there, or -1 if unclosed.
     const skip = (i) => {
