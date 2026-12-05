@@ -1258,6 +1258,10 @@ const blocked = [
     ['flatpak-spawn --host --directory=/tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
     ['flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff', '`flatpak-spawn` can start git in another folder'],
     ['flatpak-spawn --host env -C /tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host --directory /tmp git log -1', '`flatpak-spawn` can start git in another folder'],
+    // a git word after the command flatpak-spawn runs is checked too, as behind an unlisted program
+    ['flatpak-spawn --host bats tests/unit git log -1', '`flatpak-spawn` can start git in another folder'],
     ['bwrap --bind / / --chdir /tmp git diff -- x .env', '`bwrap` can start git in another folder'],
     ['bwrap --dev-bind / / --chdir=/tmp git log -1', '`bwrap` can start git in another folder'],
     // nsenter --wd starts git in DIR
