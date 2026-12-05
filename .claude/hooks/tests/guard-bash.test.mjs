@@ -1871,6 +1871,8 @@ test('an array assignment list is read as words, not a subshell', () => {
         'x+=("`git log -1`" b)',
         'declare -a x=("$(git show HEAD)")',
         'x=([0]="$(git log -1)"); git log -1',
+        // a bare $(...) element is skipped whole, not read as a nested `(`
+        'x=($(echo hi)); git log -1',
     ]) {
         const r = run(command);
         assert.equal(r.status, 0, `${command}: ${r.stderr}`);
@@ -1879,6 +1881,8 @@ test('an array assignment list is read as words, not a subshell', () => {
         'x=("$(git log --output=x -1)")',
         'x=("$(cd /tmp && git log -1)")',
         'x=(a); cd /tmp; git log -1',
+        // a `)` inside a single-quoted element does not end the list early
+        "x=(')' a); cd /tmp; git log -1",
         'x=($(./openaudible-autoupdate.sh))',
         // a list this hook cannot read with certainty keeps the stricter reading
         'x=(${y} "$(git log -1)")',
