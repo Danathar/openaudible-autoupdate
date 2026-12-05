@@ -674,7 +674,8 @@ function diffOperandOutside(rest) {
             continue;
         }
         if (options && a.startsWith('-')) continue;
-        if (a.startsWith('~')) return a;
+        // `$HOME/x` and `${HOME}/x` are `~/x` once bash has expanded them.
+        if (a.startsWith('~') || /^\$\{?HOME\b/.test(a)) return a;
         const real = realPathOf(resolve(root, a));
         if (real !== root && !real.startsWith(`${root}/`)) return a;
     }
@@ -1624,6 +1625,12 @@ function checkSegment(words, state) {
                 if (separate) k++;
             }
         }
+        // `nsenter --wd=DIR git diff -- x .env` (-w, --wd) starts the command in DIR, and
+        // entering another mount namespace changes what the paths name, so git behind
+        // nsenter is read as started outside this checkout, as behind `env -C DIR`.
+        if (cmd === 'nsenter' && state.envMoved === undefined) {
+            state = Object.assign(Object.create(state), { envMoved: 'nsenter' });
+        }
         if (idx === -1) return null;
         // `watch CMD...` joins its words and runs them with `sh -c` (with -x it runs
         // them directly; the words are also looked through below, so both readings
@@ -1743,6 +1750,16 @@ function checkSegment(words, state) {
             );
         }
         // `systemd-run` starts git as a service; see the systemd-run case below.
+        if (state.serviceRun && state.serviceRun !== 'systemd-run') {
+            return block(
+                `Blocked: \`${state.serviceRun}\` can start git in another folder (\`--directory\`, \`--chdir\`) or ` +
+                    'with settings of its own (`--env`), and without this session\'s environment, the GIT_CONFIG_* ' +
+                    'settings env in .claude/settings.json included. Every operand check here resolves paths against ' +
+                    'the checkout, so `' + state.serviceRun + ' ... git diff -- x .env` passed as two in-tree operands, ' +
+                    'then git ran outside any repository, fell back to --no-index on its own and printed both files. ' +
+                    `Run git from the checkout without ${state.serviceRun}.`
+            );
+        }
         if (state.serviceRun) {
             return block(
                 'Blocked: `systemd-run` starts git as a service of the service manager: in the home folder unless ' +
@@ -1873,26 +1890,26 @@ function checkSegment(words, state) {
     if (cmd === 'rpm-ostree' || cmd === 'bootc' || cmd === 'pkcon') return checkImageTool(cmd, args);
     if (cmd === 'systemctl') return checkSystemctl(args);
     if (cmd === 'find') return checkFindExec(args, nested());
-    if (cmd === 'systemd-run' || cmd === 'flatpak-spawn') {
+    if (cmd === 'systemd-run' || cmd === 'flatpak-spawn' || cmd === 'bwrap') {
         // They run a command outside this shell's PATH and cwd: look through to it,
         // always as a real (non-stubbed) run. `systemd-run` starts it as a
         // service, in the home folder unless `--working-directory=` or
         // `-p WorkingDirectory=` names another, and without this session's
         // environment (`--setenv=HOME=DIR` plants one), so git behind it is
-        // refused whatever its arguments are. Its options are not modelled:
+        // refused whatever its arguments are. `flatpak-spawn --directory=DIR`/`--env=VAR=VALUE`
+        // and `bwrap --chdir DIR` move git or hand it settings the same way, so git
+        // behind them is refused too. Their options are not modelled:
         // every later word naming a command this hook checks, and every command
         // string, is checked as well, as behind a program no rule lists.
         const at = args.findIndex((a) => isScriptName(a) || LOOKTHROUGH.has(basename(a)));
         const real = Object.assign(Object.create(state), { noStubs: true, exportedPath: undefined });
-        if (cmd === 'systemd-run') real.serviceRun = true;
+        real.serviceRun = cmd;
         if (at !== -1) {
             const r = checkSegment(args.slice(at), real);
             if (r) return r;
         }
-        if (cmd === 'systemd-run') {
-            const r = checkUnlistedProgram(w, inlineEnv, real);
-            if (r) return r;
-        }
+        const behind = checkUnlistedProgram(w, inlineEnv, real);
+        if (behind) return behind;
         const target = args.find((a) => a.includes(SCRIPT));
         return target === undefined ? null : block(`Blocked: \`${cmd} ${target}\` would run openaudible-autoupdate.sh outside any stub or container.`);
     }

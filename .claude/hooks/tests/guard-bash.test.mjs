@@ -1254,6 +1254,18 @@ const blocked = [
     ["systemd-run --user -P sh -c 'git diff -- x .env'", '`systemd-run` starts git as a service'],
     // a git word after the command systemd-run runs is checked too, as behind an unlisted program
     ['systemd-run --user -P bats tests/unit git log -1', '`systemd-run` starts git as a service'],
+    // flatpak-spawn and bwrap start git in another folder or with settings of their own
+    ['flatpak-spawn --host --directory=/tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host env -C /tmp git diff -- x .env', 'git outside this checkout'],
+    ['bwrap --bind / / --chdir /tmp git diff -- x .env', '`bwrap` can start git in another folder'],
+    ['bwrap --dev-bind / / --chdir=/tmp git log -1', '`bwrap` can start git in another folder'],
+    // nsenter --wd starts git in DIR
+    ['nsenter --wd=/tmp git diff -- x .env', '`nsenter` starts git outside this checkout'],
+    ['nsenter -w/tmp git diff -- x .env', '`nsenter` starts git outside this checkout'],
+    // $HOME is ~ once bash expands it
+    ['git diff -- "$HOME/.bashrc" README.md', '`git diff $HOME/.bashrc`'],
+    ['git diff ${HOME}/.bashrc README.md', '`git diff ${HOME}/.bashrc`'],
     // env -C reaches git through a shell it starts too
     ["env -C /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
     // find -execdir and -okdir run the command in the folder of each match
