@@ -80,20 +80,26 @@
 //     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
 //     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
 //     refused too; run git from that worktree instead.
-//     So are `unshare -w|--wd|-R|--root DIR` and `find -execdir|-okdir` before
-//     git, which start it in another directory too.
-//   - git run behind `systemd-run`, whatever its arguments: it starts git as a
-//     service, in the home folder unless `--working-directory=` or
-//     `-p WorkingDirectory=` names another, and without this session's
-//     environment, so `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519`
-//     printed both files.
+//     So are `unshare -w|--wd|-R|--root DIR`, `nsenter` (whose --wd and
+//     namespace options move git) and `find -execdir|-okdir` before git, which
+//     start it in another directory too.
+//   - git run behind `systemd-run`, `flatpak-spawn` or `bwrap`, whatever their
+//     arguments: each starts git in a folder its options pick or in the home
+//     folder, and can hand it an environment other than this session's.
+//     `systemd-run` runs it as a service, in the home folder unless
+//     `--working-directory=` or `-p WorkingDirectory=` names another, and
+//     without this session's environment, so
+//     `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519` printed both
+//     files; `flatpak-spawn --directory=DIR` and `bwrap --chdir DIR` move git
+//     the same way.
 //   - any git when the session already sits outside the checkout: the Bash tool
 //     keeps a `cd` from an earlier call and sends that directory as the
 //     payload's `cwd`. Commands that run no git (`cd "$CLAUDE_PROJECT_DIR"`,
 //     `ls`) still run from there.
 //   - git diff with a path outside the checkout among its operands, written
-//     absolute, relative (`../x`, read from the project root) or with `~`
-//     (`git diff /dev/null .env`, `git diff ../x .env`): git falls back to
+//     absolute, relative (`../x`, read from the project root), with `~` or with
+//     `$HOME/` / `${HOME}/` (`git diff /dev/null .env`, `git diff ../x .env`,
+//     `git diff -- $HOME/x .env`): git falls back to
 //     --no-index on its own and prints the files. A path inside the checkout
 //     is not refused.
 //   - git --shallow-file before the subcommand: it reads a chosen file (.env)
@@ -116,7 +122,10 @@
 //   - Executing openaudible-autoupdate.sh (or the installed
 //     `openaudible-autoupdate` name): directly, via bash/sh/zsh/dash/ksh/fish/...,
 //     source,
-//     `.`, env/timeout/xargs/other wrappers, systemd-run, or via
+//     `.`, env/timeout/xargs/other wrappers, systemd-run, flatpak-spawn, bwrap
+//     (any word naming the updater behind these three counts, so
+//     `bwrap --ro-bind / / shellcheck openaudible-autoupdate.sh` is refused), or
+//     via
 //     `distrobox enter` / `toolbox run`. The only exemptions are:
 //       1. the e2e harness: `podman run ...` / `docker run ...` with a
 //          `tests/e2e` path (the script then runs against the container's own
@@ -143,7 +152,7 @@
 //     it: a pattern matching its name (`openaudible-*.sh`), a `{...}` brace
 //     expansion, or a `$X` / `$(...)` in the file name.
 //   - sudo / doas / pkexec / run0 / su / runuser in any position of a wrapper
-//     chain, including behind systemd-run, flatpak-spawn and `find -exec`.
+//     chain, including behind systemd-run, flatpak-spawn, bwrap and `find -exec`.
 //   - dnf/dnf5/yum/microdnf subcommands other than read-only queries (list,
 //     info, search, repoquery, provides, check-update, repolist, ...).
 //   - rpm install/upgrade/freshen/erase modes (-i -U -F -e and long forms),
@@ -193,8 +202,9 @@
 // .claude/hooks/tests/shell-reader.test.mjs); a reading fix is made in
 // Danathar/akmods first and then copied. This file holds this repository's
 // rules (the list above), its messages, a stricter command-name reading kept on
-// top of the shared one (see CHECKED_NAMES below) and the hook's entry point,
-// and imports the reader.
+// top of the shared one (see CHECKED_NAMES below), one reading fix kept here
+// until the shared reader has it (see withoutArrayLists below) and the hook's
+// entry point, and imports the reader.
 
 import { basename, join, isAbsolute, resolve } from 'node:path';
 import { readFileSync, accessSync, realpathSync, constants as fsConstants } from 'node:fs';
@@ -674,7 +684,8 @@ function diffOperandOutside(rest) {
             continue;
         }
         if (options && a.startsWith('-')) continue;
-        if (a.startsWith('~')) return a;
+        // `$HOME/x` and `${HOME}/x` are `~/x` once bash has expanded them.
+        if (a.startsWith('~') || /^\$\{?HOME\b/.test(a)) return a;
         const real = realPathOf(resolve(root, a));
         if (real !== root && !real.startsWith(`${root}/`)) return a;
     }
@@ -1624,6 +1635,12 @@ function checkSegment(words, state) {
                 if (separate) k++;
             }
         }
+        // `nsenter --wd=DIR git diff -- x .env` (-w, --wd) starts the command in DIR, and
+        // entering another mount namespace changes what the paths name, so git behind
+        // nsenter is read as started outside this checkout, as behind `env -C DIR`.
+        if (cmd === 'nsenter' && state.envMoved === undefined) {
+            state = Object.assign(Object.create(state), { envMoved: 'nsenter' });
+        }
         if (idx === -1) return null;
         // `watch CMD...` joins its words and runs them with `sh -c` (with -x it runs
         // them directly; the words are also looked through below, so both readings
@@ -1743,6 +1760,18 @@ function checkSegment(words, state) {
             );
         }
         // `systemd-run` starts git as a service; see the systemd-run case below.
+        if (state.serviceRun && state.serviceRun !== 'systemd-run') {
+            return block(
+                `Blocked: \`${state.serviceRun}\` can start git in another folder (` +
+                    (state.serviceRun === 'bwrap'
+                        ? '`--chdir`) or with settings of its own (`--setenv`), and `--clearenv` drops this session\'s environment'
+                        : '`--directory`) or with settings of its own (`--env`), and without this session\'s environment') +
+                    ', the GIT_CONFIG_* settings env in .claude/settings.json included. Every operand check here resolves paths against ' +
+                    'the checkout, so `' + state.serviceRun + ' ... git diff -- x .env` passed as two in-tree operands, ' +
+                    'then git ran outside any repository, fell back to --no-index on its own and printed both files. ' +
+                    `Run git from the checkout without ${state.serviceRun}.`
+            );
+        }
         if (state.serviceRun) {
             return block(
                 'Blocked: `systemd-run` starts git as a service of the service manager: in the home folder unless ' +
@@ -1873,26 +1902,26 @@ function checkSegment(words, state) {
     if (cmd === 'rpm-ostree' || cmd === 'bootc' || cmd === 'pkcon') return checkImageTool(cmd, args);
     if (cmd === 'systemctl') return checkSystemctl(args);
     if (cmd === 'find') return checkFindExec(args, nested());
-    if (cmd === 'systemd-run' || cmd === 'flatpak-spawn') {
+    if (cmd === 'systemd-run' || cmd === 'flatpak-spawn' || cmd === 'bwrap') {
         // They run a command outside this shell's PATH and cwd: look through to it,
         // always as a real (non-stubbed) run. `systemd-run` starts it as a
         // service, in the home folder unless `--working-directory=` or
         // `-p WorkingDirectory=` names another, and without this session's
         // environment (`--setenv=HOME=DIR` plants one), so git behind it is
-        // refused whatever its arguments are. Its options are not modelled:
+        // refused whatever its arguments are. `flatpak-spawn --directory=DIR`/`--env=VAR=VALUE`
+        // and `bwrap --chdir DIR` move git or hand it settings the same way, so git
+        // behind them is refused too. Their options are not modelled:
         // every later word naming a command this hook checks, and every command
         // string, is checked as well, as behind a program no rule lists.
         const at = args.findIndex((a) => isScriptName(a) || LOOKTHROUGH.has(basename(a)));
         const real = Object.assign(Object.create(state), { noStubs: true, exportedPath: undefined });
-        if (cmd === 'systemd-run') real.serviceRun = true;
+        real.serviceRun = cmd;
         if (at !== -1) {
             const r = checkSegment(args.slice(at), real);
             if (r) return r;
         }
-        if (cmd === 'systemd-run') {
-            const r = checkUnlistedProgram(w, inlineEnv, real);
-            if (r) return r;
-        }
+        const behind = checkUnlistedProgram(w, inlineEnv, real);
+        if (behind) return behind;
         const target = args.find((a) => a.includes(SCRIPT));
         return target === undefined ? null : block(`Blocked: \`${cmd} ${target}\` would run openaudible-autoupdate.sh outside any stub or container.`);
     }
@@ -1918,6 +1947,91 @@ function checkSegment(words, state) {
     return checkUnlistedProgram(w, inlineEnv, state);
 }
 
+/**
+ * The command line with the parenthesized list of each array assignment
+ * (`x=(a "$(git log -1)")`, `x+=(...)`, `declare -a x=(...)`) removed, leaving
+ * `x=`. The shared tokenize() reads that `(` as a subshell, so an element
+ * such as `"$(git log -1)"` looks like a command word that might be cd and
+ * leaves the working directory unknown. The elements are words, not
+ * commands; the substitutions in them are still read from the original line
+ * by extractSubstitutions(). Only a list this function can read with
+ * certainty is removed: a line holding a here-document, a `#` or an ANSI-C
+ * `$'...'` string (whose `\'` escape this scan does not model), or a list
+ * holding a newline, an operator, a nested `(`, `${` or an unclosed quote,
+ * is returned unchanged, which keeps the earlier, stricter reading.
+ *
+ * This is a reading fix kept here for now, against the rule above that reading
+ * fixes land in shell-reader.mjs, because that file is pinned to its canonical
+ * copy in Danathar/akmods. Remove it, and read the line with tokenize() alone,
+ * once akmods' tokenize() reads an array assignment's list as words; until
+ * then, a sync of shell-reader.mjs must keep this function.
+ */
+function withoutArrayLists(command) {
+    if (!command.includes('=(') || command.includes('<<') || command.includes('#') || command.includes("$'")) return command;
+    // Skip a quoted string, backtick string or `$(...)` starting at i; returns
+    // the index after it, i itself if none starts there, or -1 if unclosed.
+    const skip = (i) => {
+        const c = command[i];
+        if (c === '\\') return i + 2 <= command.length ? i + 2 : -1;
+        if (c === "'") {
+            const end = command.indexOf("'", i + 1);
+            return end === -1 ? -1 : end + 1;
+        }
+        if (c === '`' || c === '"') {
+            for (let j = i + 1; j < command.length; j++) {
+                if (command[j] === '\\') j++;
+                else if (c === '"' && command[j] === '$' && command[j + 1] === '(') {
+                    if (command[j + 2] === '(') return -1;
+                    const end = closeParen(command, j + 2);
+                    if (end === undefined) return -1;
+                    j = end - 1; // closeParen() returns the index after the `)`
+                } else if (c === '"' && command[j] === '`') {
+                    const end = skip(j);
+                    if (end === -1) return -1;
+                    j = end - 1;
+                } else if (command[j] === c) return j + 1;
+            }
+            return -1;
+        }
+        if (c === '$' && command[i + 1] === '(') {
+            if (command[i + 2] === '(') return -1;
+            const end = closeParen(command, i + 2);
+            return end === undefined ? -1 : end;
+        }
+        return i;
+    };
+    const assignment = /^[A-Za-z_][A-Za-z0-9_]*(\[[^\]'"`$\\]*\])?\+?=\($/;
+    let wordStart = 0;
+    let i = 0;
+    while (i < command.length) {
+        const c = command[i];
+        if (/[\s;&|()<>]/.test(c)) {
+            if (c === '(' && assignment.test(command.slice(wordStart, i + 1))) {
+                // Read the list up to its `)`.
+                let j = i + 1;
+                while (j < command.length && command[j] !== ')') {
+                    if (/[\n;&|(<>]/.test(command[j]) || (command[j] === '$' && command[j + 1] === '{')) return command;
+                    const end = skip(j);
+                    if (end === -1) return command;
+                    j = end === j ? j + 1 : end;
+                }
+                if (j >= command.length) return command;
+                // Drop `(...)`, keeping `NAME=`; the scan goes on after it.
+                command = command.slice(0, i) + command.slice(j + 1);
+                wordStart = i;
+                continue;
+            }
+            i++;
+            wordStart = i;
+            continue;
+        }
+        const end = skip(i);
+        if (end === -1) return command;
+        i = end === i ? i + 1 : end;
+    }
+    return command;
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -1929,7 +2043,9 @@ export function checkCommand(command, state = {}) {
         const r = checkCommand(sub, state);
         if (r) return r;
     }
-    for (const words of tokenize(command)) {
+    // Array lists are words, not commands: segments are read without them,
+    // substitutions from the whole line.
+    for (const words of tokenize(withoutArrayLists(command))) {
         const r = checkSegment(words, state);
         if (r) return r;
     }

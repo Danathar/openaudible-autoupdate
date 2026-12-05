@@ -1254,6 +1254,22 @@ const blocked = [
     ["systemd-run --user -P sh -c 'git diff -- x .env'", '`systemd-run` starts git as a service'],
     // a git word after the command systemd-run runs is checked too, as behind an unlisted program
     ['systemd-run --user -P bats tests/unit git log -1', '`systemd-run` starts git as a service'],
+    // flatpak-spawn and bwrap start git in another folder or with settings of their own
+    ['flatpak-spawn --host --directory=/tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host env -C /tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
+    ['flatpak-spawn --host --directory /tmp git log -1', '`flatpak-spawn` can start git in another folder'],
+    // a git word after the command flatpak-spawn runs is checked too, as behind an unlisted program
+    ['flatpak-spawn --host bats tests/unit git log -1', '`flatpak-spawn` can start git in another folder'],
+    ['bwrap --bind / / --chdir /tmp git diff -- x .env', '`bwrap` can start git in another folder'],
+    ['bwrap --dev-bind / / --chdir=/tmp git log -1', '`bwrap` can start git in another folder'],
+    // nsenter --wd starts git in DIR
+    ['nsenter --wd=/tmp git diff -- x .env', '`nsenter` starts git outside this checkout'],
+    ['nsenter -w/tmp git diff -- x .env', '`nsenter` starts git outside this checkout'],
+    // $HOME is ~ once bash expands it
+    ['git diff -- "$HOME/.bashrc" README.md', '`git diff $HOME/.bashrc`'],
+    ['git diff ${HOME}/.bashrc README.md', '`git diff ${HOME}/.bashrc`'],
     // env -C reaches git through a shell it starts too
     ["env -C /tmp sh -c 'git diff -- x .env'", 'starts git outside this checkout'],
     // find -execdir and -okdir run the command in the folder of each match
@@ -1847,3 +1863,29 @@ for (const [body, rest] of closeParenRows) {
         assert.equal(closeParen(body + rest, 2), body.length);
     });
 }
+
+test('an array assignment list is read as words, not a subshell', () => {
+    // Its elements are words, and the substitutions in them still run here.
+    for (const command of [
+        'x=("$(git log -1)")',
+        'x+=("`git log -1`" b)',
+        'declare -a x=("$(git show HEAD)")',
+        'x=([0]="$(git log -1)"); git log -1',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+    }
+    for (const command of [
+        'x=("$(git log --output=x -1)")',
+        'x=("$(cd /tmp && git log -1)")',
+        'x=(a); cd /tmp; git log -1',
+        'x=($(./openaudible-autoupdate.sh))',
+        // a list this hook cannot read with certainty keeps the stricter reading
+        'x=(${y} "$(git log -1)")',
+        // an ANSI-C string's \' does not end it, so its quoted ` x=(` is not a list
+        ": $'\\'' ' x=(' ; git log --output=x -1 ; : ')'",
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+    }
+});
