@@ -1257,7 +1257,7 @@ const blocked = [
     // flatpak-spawn and bwrap start git in another folder or with settings of their own
     ['flatpak-spawn --host --directory=/tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
     ['flatpak-spawn --host --env=GIT_EXTERNAL_DIFF=/tmp/x git diff', '`flatpak-spawn` can start git in another folder'],
-    ['flatpak-spawn --host env -C /tmp git diff -- x .env', 'git outside this checkout'],
+    ['flatpak-spawn --host env -C /tmp git diff -- x .env', '`flatpak-spawn` can start git in another folder'],
     ['bwrap --bind / / --chdir /tmp git diff -- x .env', '`bwrap` can start git in another folder'],
     ['bwrap --dev-bind / / --chdir=/tmp git log -1', '`bwrap` can start git in another folder'],
     // nsenter --wd starts git in DIR
@@ -1836,3 +1836,27 @@ for (const [body, rest] of closeParenRows) {
         assert.equal(closeParen(body + rest, 2), body.length);
     });
 }
+
+test('an array assignment list is read as words, not a subshell', () => {
+    // Its elements are words, and the substitutions in them still run here.
+    for (const command of [
+        'x=("$(git log -1)")',
+        'x+=("`git log -1`" b)',
+        'declare -a x=("$(git show HEAD)")',
+        'x=([0]="$(git log -1)"); git log -1',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+    }
+    for (const command of [
+        'x=("$(git log --output=x -1)")',
+        'x=("$(cd /tmp && git log -1)")',
+        'x=(a); cd /tmp; git log -1',
+        'x=($(./openaudible-autoupdate.sh))',
+        // a list this hook cannot read with certainty keeps the stricter reading
+        'x=(${y} "$(git log -1)")',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+    }
+});
