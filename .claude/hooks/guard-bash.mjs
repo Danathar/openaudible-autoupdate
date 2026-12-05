@@ -80,20 +80,26 @@
 //     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
 //     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
 //     refused too; run git from that worktree instead.
-//     So are `unshare -w|--wd|-R|--root DIR` and `find -execdir|-okdir` before
-//     git, which start it in another directory too.
-//   - git run behind `systemd-run`, whatever its arguments: it starts git as a
-//     service, in the home folder unless `--working-directory=` or
-//     `-p WorkingDirectory=` names another, and without this session's
-//     environment, so `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519`
-//     printed both files.
+//     So are `unshare -w|--wd|-R|--root DIR`, `nsenter` (whose --wd and
+//     namespace options move git) and `find -execdir|-okdir` before git, which
+//     start it in another directory too.
+//   - git run behind `systemd-run`, `flatpak-spawn` or `bwrap`, whatever their
+//     arguments: each starts git in a folder its options pick or in the home
+//     folder, and can hand it an environment other than this session's.
+//     `systemd-run` runs it as a service, in the home folder unless
+//     `--working-directory=` or `-p WorkingDirectory=` names another, and
+//     without this session's environment, so
+//     `systemd-run --user -P git diff -- .bashrc .ssh/id_ed25519` printed both
+//     files; `flatpak-spawn --directory=DIR` and `bwrap --chdir DIR` move git
+//     the same way.
 //   - any git when the session already sits outside the checkout: the Bash tool
 //     keeps a `cd` from an earlier call and sends that directory as the
 //     payload's `cwd`. Commands that run no git (`cd "$CLAUDE_PROJECT_DIR"`,
 //     `ls`) still run from there.
 //   - git diff with a path outside the checkout among its operands, written
-//     absolute, relative (`../x`, read from the project root) or with `~`
-//     (`git diff /dev/null .env`, `git diff ../x .env`): git falls back to
+//     absolute, relative (`../x`, read from the project root), with `~` or with
+//     `$HOME/` / `${HOME}/` (`git diff /dev/null .env`, `git diff ../x .env`,
+//     `git diff -- $HOME/x .env`): git falls back to
 //     --no-index on its own and prints the files. A path inside the checkout
 //     is not refused.
 //   - git --shallow-file before the subcommand: it reads a chosen file (.env)
@@ -116,7 +122,10 @@
 //   - Executing openaudible-autoupdate.sh (or the installed
 //     `openaudible-autoupdate` name): directly, via bash/sh/zsh/dash/ksh/fish/...,
 //     source,
-//     `.`, env/timeout/xargs/other wrappers, systemd-run, or via
+//     `.`, env/timeout/xargs/other wrappers, systemd-run, flatpak-spawn, bwrap
+//     (any word naming the updater behind these three counts, so
+//     `bwrap --ro-bind / / shellcheck openaudible-autoupdate.sh` is refused), or
+//     via
 //     `distrobox enter` / `toolbox run`. The only exemptions are:
 //       1. the e2e harness: `podman run ...` / `docker run ...` with a
 //          `tests/e2e` path (the script then runs against the container's own
@@ -143,7 +152,7 @@
 //     it: a pattern matching its name (`openaudible-*.sh`), a `{...}` brace
 //     expansion, or a `$X` / `$(...)` in the file name.
 //   - sudo / doas / pkexec / run0 / su / runuser in any position of a wrapper
-//     chain, including behind systemd-run, flatpak-spawn and `find -exec`.
+//     chain, including behind systemd-run, flatpak-spawn, bwrap and `find -exec`.
 //   - dnf/dnf5/yum/microdnf subcommands other than read-only queries (list,
 //     info, search, repoquery, provides, check-update, repolist, ...).
 //   - rpm install/upgrade/freshen/erase modes (-i -U -F -e and long forms),
@@ -193,8 +202,9 @@
 // .claude/hooks/tests/shell-reader.test.mjs); a reading fix is made in
 // Danathar/akmods first and then copied. This file holds this repository's
 // rules (the list above), its messages, a stricter command-name reading kept on
-// top of the shared one (see CHECKED_NAMES below) and the hook's entry point,
-// and imports the reader.
+// top of the shared one (see CHECKED_NAMES below), one reading fix kept here
+// until the shared reader has it (see withoutArrayLists below) and the hook's
+// entry point, and imports the reader.
 
 import { basename, join, isAbsolute, resolve } from 'node:path';
 import { readFileSync, accessSync, realpathSync, constants as fsConstants } from 'node:fs';
@@ -1752,9 +1762,11 @@ function checkSegment(words, state) {
         // `systemd-run` starts git as a service; see the systemd-run case below.
         if (state.serviceRun && state.serviceRun !== 'systemd-run') {
             return block(
-                `Blocked: \`${state.serviceRun}\` can start git in another folder (\`--directory\`, \`--chdir\`) or ` +
-                    'with settings of its own (`--env`), and without this session\'s environment, the GIT_CONFIG_* ' +
-                    'settings env in .claude/settings.json included. Every operand check here resolves paths against ' +
+                `Blocked: \`${state.serviceRun}\` can start git in another folder (` +
+                    (state.serviceRun === 'bwrap'
+                        ? '`--chdir`) or with settings of its own (`--setenv`), and `--clearenv` drops this session\'s environment'
+                        : '`--directory`) or with settings of its own (`--env`), and without this session\'s environment') +
+                    ', the GIT_CONFIG_* settings env in .claude/settings.json included. Every operand check here resolves paths against ' +
                     'the checkout, so `' + state.serviceRun + ' ... git diff -- x .env` passed as two in-tree operands, ' +
                     'then git ran outside any repository, fell back to --no-index on its own and printed both files. ' +
                     `Run git from the checkout without ${state.serviceRun}.`
@@ -1947,8 +1959,14 @@ function checkSegment(words, state) {
  * `$'...'` string (whose `\'` escape this scan does not model), or a list
  * holding a newline, an operator, a nested `(`, `${` or an unclosed quote,
  * is returned unchanged, which keeps the earlier, stricter reading.
+ *
+ * This is a reading fix kept here for now, against the rule above that reading
+ * fixes land in shell-reader.mjs, because that file is pinned to its canonical
+ * copy in Danathar/akmods. Remove it, and read the line with tokenize() alone,
+ * once akmods' tokenize() reads an array assignment's list as words; until
+ * then, a sync of shell-reader.mjs must keep this function.
  */
-export function withoutArrayLists(command) {
+function withoutArrayLists(command) {
     if (!command.includes('=(') || command.includes('<<') || command.includes('#') || command.includes("$'")) return command;
     // Skip a quoted string, backtick string or `$(...)` starting at i; returns
     // the index after it, i itself if none starts there, or -1 if unclosed.

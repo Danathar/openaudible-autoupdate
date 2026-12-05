@@ -91,13 +91,16 @@ Rules that never bend, whatever the task says:
   quotes, `$'...'`, brace and wildcard names, wrappers) lives in
   `.claude/hooks/shell-reader.mjs`, a byte-identical copy of the reader in
   Danathar/akmods pinned by `.claude/hooks/tests/shell-reader.test.mjs`; a
-  reading fix lands there first and is copied here. Do not widen an allow row to a
+  reading fix lands there first and is copied here. One exception,
+  `withoutArrayLists()` in `guard-bash.mjs`, stays there until the akmods
+  reader reads an array assignment's list as words. Do not widen an allow row to a
   prefix that admits code-loading options, and do not remove those checks.
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:
   - A plain file read through git: `git diff` with a path outside the checkout
-    among its operands, written absolute, with `../` or with a tilde
-    (`git diff /dev/null .env`, `git diff -- ~/.bashrc README.md`), which can
+    among its operands, written absolute, with `../`, with a tilde or with
+    `$HOME/` or `${HOME}/` (`git diff /dev/null .env`,
+    `git diff -- ~/.bashrc README.md`, `git diff -- $HOME/.bashrc README.md`), which can
     make git print the files; and `git --shallow-file`, which quotes a chosen
     file in its error.
   - Another repository or an override of the safety setting: `--git-dir`,
@@ -123,8 +126,9 @@ Rules that never bend, whatever the task says:
     as `ln -s` or `git checkout` in the same call; `git -C`, `env -C`,
     `env --chdir`, `unshare -w` or `unshare --wd` pointing outside it;
     `unshare -R` or `--root` with any directory; git run by
-    `find -execdir` or `-okdir`; git behind `systemd-run`, whatever its
-    arguments; and any git while the session's working directory, kept from an
+    `find -execdir` or `-okdir`; git behind `nsenter`, whose `--wd` and
+    namespace options move it; git behind `systemd-run`, `flatpak-spawn` or
+    `bwrap`, whatever their arguments; and any git while the session's working directory, kept from an
     earlier call, is outside the checkout. `cd tests && git log` and
     `git -C tests log` are not refused. From outside the checkout, run
     `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first.
@@ -136,8 +140,11 @@ Rules that never bend, whatever the task says:
     word or command string that names a command the hook checks is checked as
     though it stood alone, except behind programs such as `echo` and `grep`
     that only treat it as text. The updater's own file name behind such a
-    program is not refused this way. A command name is read as bash would read
-    it (`{git,}`, `/usr/bin/g?t`, the extglob form `g@(i)t`), and `$'...'`
+    program is not refused this way, except behind `systemd-run`,
+    `flatpak-spawn` and `bwrap`, which run the command they are given outside
+    any stub: there any word naming the updater is refused
+    (`bwrap --ro-bind / / shellcheck openaudible-autoupdate.sh`). A command
+    name is read as bash would read it (`{git,}`, `/usr/bin/g?t`, the extglob form `g@(i)t`), and `$'...'`
     escapes are decoded in names, options and command strings.
   - Commands tucked after a comment or a here-document. A quote, apostrophe or
     backslash in a comment does not hide the lines after it. In a
