@@ -238,6 +238,13 @@
             "original": "/^-[wR]./",
             "replacement": "/-[wR]./",
             "reason": "Harmless over-refusal in the unshare -w/-R refusal: the unanchored pattern also matches an unshare word with -w or -R past its start; the directory then read is checked like any other and can only add a refusal, never remove one, since an earlier match is kept."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "OptionalChaining",
+            "original": "payload?.cwd",
+            "replacement": "payload.cwd",
+            "reason": "Equivalent: sessionState() is called only from main(), after main() has exited 0 for a payload with no string command, so a null or non-object payload never reaches it and payload is always an object there."
         }
     ]
 }
