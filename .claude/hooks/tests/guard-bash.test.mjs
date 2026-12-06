@@ -1864,29 +1864,27 @@ for (const [body, rest] of closeParenRows) {
     });
 }
 
-test('an array assignment list is read as words, not a subshell', () => {
-    // Its elements are words, and the substitutions in them still run here.
+test('an array assignment list gets the shared reader\'s reading, split at its parentheses', () => {
+    // A backtick element in double quotes stays a word with no `$` in it, and
+    // the git inside it only reads.
+    const quotedBacktick = 'x+=("`git log -1`" b)';
+    const allowedRun = run(quotedBacktick);
+    assert.equal(allowedRun.status, 0, `${quotedBacktick}: ${allowedRun.stderr}`);
     for (const command of [
+        // a `$(...)` element stands where a command name would, and a command
+        // name holding `$` could be the updater, even when the git only reads
         'x=("$(git log -1)")',
-        'x+=("`git log -1`" b)',
         'declare -a x=("$(git show HEAD)")',
         'x=([0]="$(git log -1)"); git log -1',
-        // a bare $(...) element is skipped whole, not read as a nested `(`
         'x=($(echo hi)); git log -1',
-    ]) {
-        const r = run(command);
-        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
-    }
-    for (const command of [
+        'x=(${y} "$(git log -1)")',
+        // the substitutions in a list run, and are read
         'x=("$(git log --output=x -1)")',
         'x=("$(cd /tmp && git log -1)")',
-        'x=(a); cd /tmp; git log -1',
-        // a `)` inside a single-quoted element does not end the list early
-        "x=(')' a); cd /tmp; git log -1",
         'x=($(./openaudible-autoupdate.sh))',
-        // a list this hook cannot read with certainty keeps the stricter reading
-        'x=(${y} "$(git log -1)")',
-        // an ANSI-C string's \' does not end it, so its quoted ` x=(` is not a list
+        // a list does not hide the commands after it, whatever it quotes
+        'x=(a); cd /tmp; git log -1',
+        "x=(')' a); cd /tmp; git log -1",
         ": $'\\'' ' x=(' ; git log --output=x -1 ; : ')'",
     ]) {
         const r = run(command);
