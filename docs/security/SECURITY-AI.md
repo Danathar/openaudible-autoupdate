@@ -121,7 +121,9 @@ Rules that never bend, whatever the task says:
     then find a committed file named `git` first.
   - Starting git somewhere else: git after a `cd`, `pushd` or `popd` that may
     leave the checkout, including a relative `cd` that follows a command such
-    as `ln -s` or `git checkout` in the same call; `git -C`, `env -C`,
+    as `ln -s` or `git checkout` in the same call, and a relative `cd` or
+    `pushd` on a line that sets `CDPATH` in any form (an assignment, an array,
+    `export`, `declare` or `readonly`), inside a `$(...)` too; `git -C`, `env -C`,
     `env --chdir`, `unshare -w` or `unshare --wd` pointing outside it;
     `unshare -R` or `--root` with any directory; git run by
     `find -execdir` or `-okdir`; git behind `nsenter`, whose `--wd` and

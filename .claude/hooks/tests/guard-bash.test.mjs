@@ -107,6 +107,7 @@ const allowed = [
     `cd ${PROJECT} && git log -1`,
     'cd . && git log -1',
     'CDPATH=/tmp; cd ./tests && git log -1',
+    'CDPATH=/tmp; cd "$CLAUDE_PROJECT_DIR" && git log -1',
     'cd /tmp && echo done',
     'git -C . status',
     'node --test scripts/tests/*.test.mjs',
@@ -625,6 +626,14 @@ const blocked = [
     ['command cd /tmp && git status', 'may move the shell out of this checkout'],
     ['cd tests/dirlink && git status', 'may move the shell out of this checkout'],
     ['CDPATH=/tmp; cd tests && git status', 'may move the shell out of this checkout'],
+    // CDPATH set on the line in any spelling, or before a cd inside a substitution (shared corpus dir-change-cdpath-*)
+    ['CDPATH=/tmp; cd x && git log -1', 'may move the shell out of this checkout'],
+    ['CDPATH=(/tmp); cd tests && git diff -- x README.md', 'may move the shell out of this checkout'],
+    ['CDPATH=$HOME; cd .config && git diff -- x gh/hosts.yml', 'may move the shell out of this checkout'],
+    ['export CDPATH=/tmp; cd x && git log -1', 'may move the shell out of this checkout'],
+    ['declare CDPATH=/tmp; pushd x && git log -1', 'may move the shell out of this checkout'],
+    ['readonly CDPATH=/tmp; cd x && git log -1', 'may move the shell out of this checkout'],
+    ['CDPATH=/tmp; x="$(cd x && git log -1)"', 'may move the shell out of this checkout'],
     ['cd /tmp && bash -c "git status"', 'may move the shell out of this checkout'],
     // the real path is read before the string runs, so a link the same string makes is followed out
     ['ln -s / t && cd t && git diff -- x .env', 'may move the shell out of this checkout'],
