@@ -43,6 +43,18 @@ const KNOWN_GAPS = new Set([
     'backtick-substitution',
 ]);
 
+// Allow rows this gate refuses on purpose. The corpus says the command may be
+// allowed; this gate is stricter and refuses it anyway, as Danathar/akmods,
+// which owns the shared reader, does. Each id is asserted to still be refused,
+// so the list cannot go stale.
+//
+//   allow-quoted-substitution-array  `x=("$(git log -1)")`: the reader splits
+//       the array at its parentheses and leaves the quoted substitution alone
+//       where a command name would stand. A command name that holds `$` could
+//       be the updater or `cd`, so the line is refused. Telling an array
+//       element from a command name would loosen that.
+const OVER_REFUSED = new Set(['allow-quoted-substitution-array']);
+
 // The command prefix each wildcard Bash(...) allow rule covers. The fleet
 // spells a prefix rule three ways (`git diff:*`, `git diff *`, `git diff*`);
 // a rule with no wildcard allows one exact command and covers no prefix.
@@ -130,6 +142,15 @@ test('a row cwd, where present, is outside', () => {
     }
 });
 
+test('every over-refused row is an allow row that runs here', () => {
+    for (const id of OVER_REFUSED) {
+        const row = rowsById.get(id);
+        assert.ok(row, `OVER_REFUSED names ${id}, which is not in the corpus`);
+        assert.equal(row.verdict, 'allow', `${id} is not an allow row`);
+        assert.ok(applies(row), `${id} does not run here; remove it from OVER_REFUSED`);
+    }
+});
+
 test('every known gap names a reachable refuse row', () => {
     for (const id of KNOWN_GAPS) {
         const row = rowsById.get(id);
@@ -142,7 +163,10 @@ test('every known gap names a reachable refuse row', () => {
 for (const row of corpus.rows.filter(applies)) {
     test(`${row.verdict} ${row.id}: ${row.command}`, () => {
         const got = decide(row.command, row.cwd);
-        if (KNOWN_GAPS.has(row.id)) {
+        if (OVER_REFUSED.has(row.id)) {
+            assert.equal(got, 'refuse',
+                `the gate now allows ${row.id}; remove it from OVER_REFUSED`);
+        } else if (KNOWN_GAPS.has(row.id)) {
             assert.equal(got, 'allow',
                 `the gate now refuses ${row.id}; remove it from KNOWN_GAPS`);
         } else {

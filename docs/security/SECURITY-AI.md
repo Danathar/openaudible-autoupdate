@@ -91,10 +91,8 @@ Rules that never bend, whatever the task says:
   quotes, `$'...'`, brace and wildcard names, wrappers) lives in
   `.claude/hooks/shell-reader.mjs`, a byte-identical copy of the reader in
   Danathar/akmods pinned by `.claude/hooks/tests/shell-reader.test.mjs`; a
-  reading fix lands there first and is copied here. One exception,
-  `withoutArrayLists()` in `guard-bash.mjs`, stays there until the akmods
-  reader reads an array assignment's list as words. Do not widen an allow row to a
-  prefix that admits code-loading options, and do not remove those checks.
+  reading fix lands there first and is copied here. Do not widen an allow row to
+  a prefix that admits code-loading options, and do not remove those checks.
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:
   - A plain file read through git: `git diff` with a path outside the checkout
