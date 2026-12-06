@@ -43,7 +43,7 @@ const CLASS_KEYWORDS = {
         'unset', 'export -n', '+x', 'env -u', 'env -i', '--ignore-environment', 'exec -c', 'GIT_CONFIG',
     ],
     'directory change': [
-        'pushd', 'env -C', 'unshare', '-execdir', 'systemd-run', "session's working directory",
+        'pushd', 'env -C', 'unshare', '-execdir', 'systemd-run', "session's working directory", 'CDPATH',
     ],
     'environment': ['GIT_EXTERNAL_DIFF'],
     'here-document': ['here-document', "<<'EOF'"],
