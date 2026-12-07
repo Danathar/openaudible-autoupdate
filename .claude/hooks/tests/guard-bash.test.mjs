@@ -107,6 +107,13 @@ const allowed = [
     'x=$(cd tests && git log -1); ls',
     'git log -1; x="$(cd tests && git log -1)"',
     'x=$(cd tests && git log -1 | head)',
+    // a cd, pushd, plain git read or NAME=value before the substitution makes no folder it could follow
+    'cd tests; x=$(cd unit && git log -1)',
+    'pushd tests; x=$(cd unit && git log -1)',
+    'GIT_PAGER=cat git log -1; x=$(cd tests && git log -1)',
+    'X=1; x=$(cd tests && git log -1)',
+    // commands after the substitution run after it, so they count for nothing
+    'x=$(cd tests && git log -1); ls; ls',
     'cd ./tests && git log -1',
     'cd "$CLAUDE_PROJECT_DIR" && git log -1',
     'cd ${CLAUDE_PROJECT_DIR} && git log -1',
@@ -661,6 +668,15 @@ const blocked = [
     ['ln -s / t; x="$(cd t && git diff -- x .env | head)"', 'may move the shell out of this checkout'],
     ['ln -s / t; x=$(cd t && git log -1; echo done)', 'may move the shell out of this checkout'],
     ['ln -s / t; echo $(cd t && git log -1 && true)', 'may move the shell out of this checkout'],
+    // a word with a slash before its = is a program, not a NAME=value assignment
+    ['./x=y git log -1; x=$(cd tests && git log -1)', 'may move the shell out of this checkout'],
+    // the second of two equal substitutions is the one after the ln
+    ['x=$(cd t && git diff -- x .env); ln -s / t; y=$(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
+    // the body's text earlier on the line, outside any substitution, is not where the substitution opens
+    ['echo "cd t && git log -1"; ln -s / t; x=$(cd t && git log -1)', 'may move the shell out of this checkout'],
+    ['echo "cd t && git log -1"; ln -s / t; x=`cd t && git log -1`', 'may move the shell out of this checkout'],
+    ['echo "cd t && git log -1"; ln -s / t; cat <(cd t && git log -1)', 'may move the shell out of this checkout'],
+    ['echo "cd t && git log -1"; ln -s / t; tee >(cd t && git log -1)', 'may move the shell out of this checkout'],
     ['git --no-pager log -1 && cd tests && git log -1', 'may move the shell out of this checkout'],
     // only git's own read subcommands count as plain reads, not another program given the same word
     ['mv show t && cd t && git log -1', 'may move the shell out of this checkout'],
@@ -820,6 +836,10 @@ const blocked = [
     ['x=$(> case x in)\ngit push origin main -f', 'force push'],
     ['x=$(>& case x in)\ngit push origin main -f', 'force push'],
     ['x=$(>| case x in)\ngit push origin main -f', 'force push'],
+    // only `<<<` is a here-string, and only `>&`, `<&` and `>|` swallow the next character:
+    // a quote after `<` or `>` still opens, so the `)` inside it closes nothing
+    ['x=$(cat <"<"")")\ngit push origin main -f', 'force push'],
+    ["x=$(echo >')')\ngit push origin main -f", 'force push'],
     ["cat <<A; cat <<'B'; cat <<C\nit's\nA\n$(ls)\nB\nit's $(git push --force origin main)\nC", 'force push'],
     ["echo \"$(echo a # it's\n)\"\ngit push --force origin main", 'force push'],
     ["git log -1 # $(git push --force origin main)", 'force push'],
