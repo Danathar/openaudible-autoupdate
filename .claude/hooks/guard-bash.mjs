@@ -1979,6 +1979,8 @@ export function checkCommand(command, state = {}) {
     }
     let from = 0;
     for (const sub of extractSubstitutions(command)) {
+        // Read before the body is: its own commands set the flag too.
+        const changed = state.changed === true;
         const r = checkCommand(sub, state);
         if (r) return r;
         // Bash runs the substitution after the commands before it on the line, so
@@ -1986,7 +1988,7 @@ export function checkCommand(command, state = {}) {
         // read the body once more as after such a command (see directoryChangeLeaves()).
         const start = substitutionStart(command, sub, from);
         from = start + 1;
-        if (state.changed !== true && changesBefore(command.slice(0, start))) {
+        if (!changed && changesBefore(command.slice(0, start))) {
             const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
             if (again) return again;
         }

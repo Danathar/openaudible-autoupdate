@@ -106,6 +106,7 @@ const allowed = [
     'x=$(cd tests && git log -1)',
     'x=$(cd tests && git log -1); ls',
     'git log -1; x="$(cd tests && git log -1)"',
+    'x=$(cd tests && git log -1 | head)',
     'cd ./tests && git log -1',
     'cd "$CLAUDE_PROJECT_DIR" && git log -1',
     'cd ${CLAUDE_PROJECT_DIR} && git log -1',
@@ -654,6 +655,10 @@ const blocked = [
     ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],
     ['ln -s /tmp t\nx=$(cd t && git log -1)', 'may move the shell out of this checkout'],
     ['ln -s / t; y=$(true; x=$(cd t && git log -1))', 'may move the shell out of this checkout'],
+    // another command in the body does not stand in for the read as after the ln
+    ['ln -s / t; x="$(cd t && git diff -- x .env | head)"', 'may move the shell out of this checkout'],
+    ['ln -s / t; x=$(cd t && git log -1; echo done)', 'may move the shell out of this checkout'],
+    ['ln -s / t; echo $(cd t && git log -1 && true)', 'may move the shell out of this checkout'],
     ['git --no-pager log -1 && cd tests && git log -1', 'may move the shell out of this checkout'],
     // only git's own read subcommands count as plain reads, not another program given the same word
     ['mv show t && cd t && git log -1', 'may move the shell out of this checkout'],
