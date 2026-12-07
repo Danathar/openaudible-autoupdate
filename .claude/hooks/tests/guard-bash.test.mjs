@@ -279,6 +279,8 @@ const allowed = [
     'cat > /var/tmp/pr-body.md <<\'EOF\'\nRun `git push` after `git status`\nEOF',
     'bash <<< "echo hi"',
     'cat <<< "hello"',
+    // `<<<` is a here-string, not a here-document: its word is read, and a harmless one is allowed
+    'cat <<< "$(git log -1)"',
     // Text after a substitution stays in the enclosing command.
     'git diff $(git merge-base HEAD origin/main) openaudible-autoupdate.sh',
     'diff <(git show origin/main:openaudible-autoupdate.sh) openaudible-autoupdate.sh',
@@ -799,6 +801,25 @@ const blocked = [
     ["cat <<EOF\nit's\n$(git push --force origin main)\nEOF", 'force push'],
     ["cat <<EOF\ndon't\n`git push --force origin main`\nEOF", 'force push'],
     ["cat <<EOF\nit's\nEOF\necho $(git push --force origin main)", 'force push'],
+    // `<<<` is a here-string, not a `<<` here-document: bash runs a substitution in its word
+    ['cat <<< "$(git push --force origin main)"', 'force push'],
+    ['cat <<< $(sudo true)', 'privilege'],
+    ['cat <<<"$(sudo true)"', 'privilege'],
+    ['cat <<< `sudo true`', 'privilege'],
+    ['ln -s / t; cat <<< "$(cd t && git diff -- x .env)"', 'may move the shell out of this checkout'],
+    // the `)` on a later line closes the substitution: the here-string word is no delimiter
+    ['echo "$(cat <<< x\n)"; git push --force origin main', 'force push'],
+    ['n="$(\n  grep -c a <<< "$y"\n)"\nsudo true', 'privilege'],
+    ['x=$(cat <<< E\n)\nE\ngit push origin main -f', 'force push'],
+    // `< <(` is a redirection from a process substitution, not a here-string
+    ['cat < <(sudo true)', 'privilege'],
+    // `case` after a redirection operator is its target: it opens no case statement
+    ['x=$(<<< case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(<<E case x in\nE\n)\ngit push origin main -f', 'force push'],
+    ['x=$(< case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(> case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(>& case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(>| case x in)\ngit push origin main -f', 'force push'],
     ["cat <<A; cat <<'B'; cat <<C\nit's\nA\n$(ls)\nB\nit's $(git push --force origin main)\nC", 'force push'],
     ["echo \"$(echo a # it's\n)\"\ngit push --force origin main", 'force push'],
     ["git log -1 # $(git push --force origin main)", 'force push'],
