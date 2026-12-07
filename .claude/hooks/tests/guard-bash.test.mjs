@@ -811,6 +811,15 @@ const blocked = [
     ['echo "$(cat <<< x\n)"; git push --force origin main', 'force push'],
     ['n="$(\n  grep -c a <<< "$y"\n)"\nsudo true', 'privilege'],
     ['x=$(cat <<< E\n)\nE\ngit push origin main -f', 'force push'],
+    // `< <(` is a redirection from a process substitution, not a here-string
+    ['cat < <(sudo true)', 'privilege'],
+    // `case` after a redirection operator is its target: it opens no case statement
+    ['x=$(<<< case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(<<E case x in\nE\n)\ngit push origin main -f', 'force push'],
+    ['x=$(< case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(> case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(>& case x in)\ngit push origin main -f', 'force push'],
+    ['x=$(>| case x in)\ngit push origin main -f', 'force push'],
     ["cat <<A; cat <<'B'; cat <<C\nit's\nA\n$(ls)\nB\nit's $(git push --force origin main)\nC", 'force push'],
     ["echo \"$(echo a # it's\n)\"\ngit push --force origin main", 'force push'],
     ["git log -1 # $(git push --force origin main)", 'force push'],
