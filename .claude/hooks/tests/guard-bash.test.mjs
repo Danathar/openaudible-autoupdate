@@ -807,6 +807,10 @@ const blocked = [
     ['cat <<<"$(sudo true)"', 'privilege'],
     ['cat <<< `sudo true`', 'privilege'],
     ['ln -s / t; cat <<< "$(cd t && git diff -- x .env)"', 'may move the shell out of this checkout'],
+    // the `)` on a later line closes the substitution: the here-string word is no delimiter
+    ['echo "$(cat <<< x\n)"; git push --force origin main', 'force push'],
+    ['n="$(\n  grep -c a <<< "$y"\n)"\nsudo true', 'privilege'],
+    ['x=$(cat <<< E\n)\nE\ngit push origin main -f', 'force push'],
     ["cat <<A; cat <<'B'; cat <<C\nit's\nA\n$(ls)\nB\nit's $(git push --force origin main)\nC", 'force push'],
     ["echo \"$(echo a # it's\n)\"\ngit push --force origin main", 'force push'],
     ["git log -1 # $(git push --force origin main)", 'force push'],
