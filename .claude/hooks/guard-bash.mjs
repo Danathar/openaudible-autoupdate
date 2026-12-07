@@ -1946,6 +1946,30 @@ function checkSegment(words, state) {
     return checkUnlistedProgram(w, inlineEnv, state);
 }
 
+// Where the substitution with body `sub` opens in `command`, at or after `from`;
+// the end of the line when it cannot be found, which reads every command before.
+function substitutionStart(command, sub, from) {
+    const starts = ['$(', '`', '<(', '>(']
+        .map((open) => command.indexOf(open + sub, from))
+        .filter((i) => i !== -1);
+    return starts.length ? Math.min(...starts) : command.length;
+}
+
+// True when `prefix`, the line up to a substitution, holds a complete command
+// that is no directory change or plain git read (see treeReader()): one that may
+// have made the directory a `cd` in the substitution names. The command the
+// substitution is part of (`echo` in `echo $(...)`) runs after it and is left out.
+function changesBefore(prefix) {
+    const segments = tokenize(`${prefix} :`).slice(0, -1);
+    return segments.some((words) => {
+        const first = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w));
+        if (first === -1) return false;
+        const rest = words.slice(first);
+        const cmd = basename(rest[0]);
+        return !['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, rest.slice(1));
+    });
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -1953,9 +1977,19 @@ export function checkCommand(command, state = {}) {
         const r = noteAssigned(name, `(( ${name} ))`, state);
         if (r) return r;
     }
+    let from = 0;
     for (const sub of extractSubstitutions(command)) {
         const r = checkCommand(sub, state);
         if (r) return r;
+        // Bash runs the substitution after the commands before it on the line, so
+        // `ln -s / t; x="$(cd t && git diff -- x .env)"` follows the link ln made:
+        // read the body once more as after such a command (see directoryChangeLeaves()).
+        const start = substitutionStart(command, sub, from);
+        from = start + 1;
+        if (state.changed !== true && changesBefore(command.slice(0, start))) {
+            const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
+            if (again) return again;
+        }
     }
     for (const words of tokenize(command)) {
         const r = checkSegment(words, state);
