@@ -101,6 +101,12 @@ const allowed = [
     'mkdir -p b && cd "$CLAUDE_PROJECT_DIR" && git status',
     // a link with no git after it is not this check's
     'ln -s / t && cd t && ls',
+    // a substitution runs before the command it is part of, so that command made nothing it follows
+    'echo $(cd tests && git log -1)',
+    'x=$(cd tests && git log -1)',
+    'x=$(cd tests && git log -1); ls',
+    'git log -1; x="$(cd tests && git log -1)"',
+    'x=$(cd tests && git log -1 | head)',
     'cd ./tests && git log -1',
     'cd "$CLAUDE_PROJECT_DIR" && git log -1',
     'cd ${CLAUDE_PROJECT_DIR} && git log -1',
@@ -642,6 +648,17 @@ const blocked = [
     ['ln -s / t && pushd t && git log -1', 'may move the shell out of this checkout'],
     ['ln -s / t && builtin cd t && git log -1', 'may move the shell out of this checkout'],
     ['git checkout x -- t && cd t && git log -1', 'may move the shell out of this checkout'],
+    // a substitution runs after the commands before it on the line, so it follows the link too
+    ['ln -s / t; x="$(cd t && git diff -- x .env)"', 'may move the shell out of this checkout'],
+    ['ln -s / t; x=$(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['ln -s / t; echo $(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],
+    ['ln -s /tmp t\nx=$(cd t && git log -1)', 'may move the shell out of this checkout'],
+    ['ln -s / t; y=$(true; x=$(cd t && git log -1))', 'may move the shell out of this checkout'],
+    // another command in the body does not stand in for the read as after the ln
+    ['ln -s / t; x="$(cd t && git diff -- x .env | head)"', 'may move the shell out of this checkout'],
+    ['ln -s / t; x=$(cd t && git log -1; echo done)', 'may move the shell out of this checkout'],
+    ['ln -s / t; echo $(cd t && git log -1 && true)', 'may move the shell out of this checkout'],
     ['git --no-pager log -1 && cd tests && git log -1', 'may move the shell out of this checkout'],
     // only git's own read subcommands count as plain reads, not another program given the same word
     ['mv show t && cd t && git log -1', 'may move the shell out of this checkout'],
