@@ -60,14 +60,14 @@ function children(lines, indent) {
 // from the include list), or its id when it has none.
 function jobNames(job) {
     const nameLine = job.lines.find((l) => /^ {4}name:/.test(l));
-    if (!nameLine) return { named: false, names: [job.key] };
+    if (!nameLine) return { id: job.key, named: false, names: [job.key] };
     const name = unquote(nameLine.replace(/^ {4}name:/, ''));
-    if (!name.includes('${{ matrix.name }}')) return { named: true, names: [name] };
+    if (!name.includes('${{ matrix.name }}')) return { id: job.key, named: true, names: [name] };
     const stepsAt = job.lines.findIndex((l) => /^ {4}steps:/.test(l));
     const values = job.lines.slice(0, stepsAt === -1 ? undefined : stepsAt)
         .map((l) => l.match(/^\s+- name:\s*(.+)$/)).filter(Boolean).map((m) => unquote(m[1]));
     assert.ok(values.length > 0, `job ${job.key} uses matrix.name but has no include names`);
-    return { named: true, names: values.map((v) => name.replace('${{ matrix.name }}', v)) };
+    return { id: job.key, named: true, names: values.map((v) => name.replace('${{ matrix.name }}', v)) };
 }
 
 function workflow(file) {
@@ -156,6 +156,18 @@ test('each row of a pull request workflow names every job that has a name:', () 
         for (const job of wf.jobs.filter((j) => j.named)) {
             for (const name of job.names) assert.ok(spans.has(name), `${file} row does not name job \`${name}\``);
         }
+    }
+});
+
+// The nightly run is on no pull request, so the test above skips it, and a
+// failed job there is looked up in this row. `report` only files the tracking
+// issue.
+test('the nightly-compliance.yml row names every check job', () => {
+    const jobs = workflows['nightly-compliance.yml'].jobs.filter((j) => j.id !== 'report');
+    assert.ok(jobs.length > 0);
+    const spans = new Set(codeSpans(rows['nightly-compliance.yml'].row));
+    for (const name of jobs.flatMap((j) => j.names)) {
+        assert.ok(spans.has(name), `nightly-compliance.yml row does not name job \`${name}\``);
     }
 });
 

@@ -35,7 +35,8 @@ function section(heading) {
 
 // The check names a workflow's jobs report: each job's `name:` (a
 // `${{ matrix.name }}` expanded over the matrix include list), or its id.
-function checkNames(file) {
+// Jobs whose id is in `skip` are left out.
+function checkNames(file, skip = []) {
     const lines = read(path.join(WORKFLOWS, file)).split('\n');
     const start = lines.indexOf('jobs:');
     assert.notEqual(start, -1, `${file} has no jobs:`);
@@ -46,7 +47,7 @@ function checkNames(file) {
         if (id) jobs.push({ id: id[1], lines: [] });
         else if (jobs.length) jobs.at(-1).lines.push(line);
     }
-    return jobs.flatMap((job) => {
+    return jobs.filter((job) => !skip.includes(job.id)).flatMap((job) => {
         const nameLine = job.lines.find((l) => /^ {4}name:/.test(l));
         if (!nameLine) return [job.id];
         const name = unquote(nameLine.replace(/^ {4}name:/, ''));
@@ -93,7 +94,7 @@ function signalRows() {
         assert.equal(cells.length, 4, `expected 4 cells in ${row}`);
         const [signal, where, , blocks] = cells;
         const workflow = /\]\(\.\.\/\.github\/workflows\/([\w.-]+\.yml)\)/.exec(where)?.[1] ?? null;
-        return { signal, workflow, blocks };
+        return { row, signal, workflow, blocks };
     });
 }
 
@@ -125,6 +126,17 @@ test('the signals rows that block merge are the workflows with required checks',
     const blocking = rows.filter((r) => /^yes\b/.test(r.blocks));
     for (const r of blocking) assert.ok(r.workflow, `${r.signal}: blocks merge but links no workflow`);
     assert.deepEqual(blocking.map((r) => r.workflow).sort(), requiredWorkflows());
+});
+
+// `report` only files the tracking issue; every other nightly job checks
+// something a reader of this page should be able to look up.
+test('the nightly compliance row names every check job', () => {
+    const row = signalRows().find((r) => r.workflow === 'nightly-compliance.yml');
+    assert.ok(row, `no nightly-compliance.yml row under ${SIGNALS_HEADING}`);
+    const jobs = checkNames('nightly-compliance.yml', ['report']);
+    assert.ok(jobs.length > 0);
+    const spans = new Set(codeSpans(row.row));
+    assert.deepEqual(jobs.filter((n) => !spans.has(n)), []);
 });
 
 test('the page says nothing on main is still only planned', () => {

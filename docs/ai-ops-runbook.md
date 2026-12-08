@@ -72,7 +72,7 @@ permanently, delete the file in a pull request.
 |---|---|---|
 | `ci.yml` | `CI` | jobs `Lint (shellcheck)`, `Unit tests (ubuntu bash)`, `Unit tests (fedora container)`, `E2E (fedora container)`; every pull request and every push to `main` |
 | `coverage-gate.yml` | `Coverage gate` | measures line coverage of the script under the bats tests with kcov in a Fedora container and fails below the floor in `.coverage-thresholds.json`; pull requests and pushes to `main` |
-| `nightly-compliance.yml` | `Nightly compliance` | 04:23 UTC daily and manual: repeats unit, shellcheck and e2e jobs, and runs job `Upstream manifest contract` against the live OpenAudible manifest and job `Check-policies corpus`, which fails when `policies/check-policies-corpus.json` differs from the canonical copy in Danathar/dns-failover; on failure opens or updates one tracking issue and never closes it |
+| `nightly-compliance.yml` | `Nightly compliance` | 04:23 UTC daily and manual: repeats jobs `Unit tests (fedora container)`, `Lint (shellcheck)` and `E2E (fedora container)`, and runs job `Upstream manifest contract` against the live OpenAudible manifest, job `Check-policies corpus`, which fails when `policies/check-policies-corpus.json` differs from the canonical copy in Danathar/dns-failover, and job `Shared guard files`, which fails when `.claude/hooks/shell-reader.mjs` differs from the original in Danathar/akmods or `tests/fixtures/gate-refusal-corpus.json` from the original in Danathar/atomic-image-builder; on failure opens or updates one tracking issue and never closes it |
 | `auto-qa.yml` | `Auto-QA` | Mondays 05:17 UTC and manual: measures coverage like the gate, runs `scripts/auto-qa-tuner.mjs` with `.github/auto-qa-tuning.json`, and opens or updates one issue proposing a higher floor; never commits, never lowers a floor |
 | `pr-metrics.yml` | `PR metrics` | Mondays 06:17 UTC and manual: runs `scripts/pr-metrics.mjs`, writes a step summary and a `pr-metrics` artifact; read-only ([`metrics.md`](metrics.md)) |
 | `agent-audit.yml` | `Agent audit trail` | Mondays 05:17 UTC and manual: `scripts/ai-audit-report.mjs --strict` checks agent PRs for a linked issue, a signature line and a human (or Hive lane) merger; a violation turns the run red, nothing is written |
@@ -83,6 +83,14 @@ permanently, delete the file in a pull request.
 | `labeler.yml` | `Labeler` | labels pull requests by changed paths using [`.github/labeler.yml`](../.github/labeler.yml); skipped for fork PRs |
 | `policy-check.yml` | `Policy check` | runs `scripts/check-policies.mjs` over `policies/` and `risk-config.json`, then its tests; pull requests and pushes to `main` (required check `policy-check`) |
 | `agent-tooling.yml` | `Agent tooling` | `node --test` over `scripts/tests/*.test.mjs` and `.claude/hooks/tests/*.test.mjs`; every pull request and push to `main` (required check `agent-tooling`); on pull requests only, the advisory job `Mutation check on changed lines (advisory)` mutates the changed lines of `.claude/hooks/*.mjs` and `scripts/*.mjs` ([`quality.md`](quality.md)) |
+
+When `Shared guard files` fails, read the job's error line: it names the file
+and the repository that holds the original. Compare the two before copying
+anything. Usually the copy here is behind: copy the original and update the
+hash pinned in its test under `.claude/hooks/tests/`. The copy here can instead
+be ahead, with the same fix not yet merged in the original (#274). Do not copy
+the older original back then; the job passes again once the original matches. A
+failure with no such error line did not finish comparing; read the step's log.
 
 A header comment at the top of each file explains its
 triggers and gating; that header, not this table, is the source of truth if they
