@@ -682,6 +682,13 @@ const blocked = [
     ['time -p cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['while true; do cd /tmp; x=$(git diff -- x .env); done', 'may move the shell out of this checkout'],
     ['command builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // the body's text may also sit earlier in the line, outside any substitution
+    ['echo \'$(git diff -- x .env)\'; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo \'`git diff -- x .env`\'; cd /tmp; x=`git diff -- x .env`', 'may move the shell out of this checkout'],
+    ['echo \\\\$(git diff -- x .env); cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo "\\\\$(git diff -- x .env)"; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['cat <<\'E\'\n$(git diff -- x .env)\nE\ncd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo \'$(git log -1)\'; cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     ['FOO=1 cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     ['ln -s / t; echo $(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
     ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],

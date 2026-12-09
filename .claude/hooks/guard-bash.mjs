@@ -1946,13 +1946,19 @@ function checkSegment(words, state) {
     return checkUnlistedProgram(w, inlineEnv, state);
 }
 
-// Where the substitution with body `sub` opens in `command`, at or after `from`;
-// the end of the line when it cannot be found, which reads every command before.
-function substitutionStart(command, sub, from) {
-    const starts = ['$(', '`', '<(', '>(']
-        .map((open) => command.indexOf(open + sub, from))
-        .filter((i) => i !== -1);
-    return starts.length ? Math.min(...starts) : command.length;
+// Every place the substitution with body `sub` may open in `command`: each
+// occurrence of its text after `$(`, a backtick, `<(` or `>(`. The same text can
+// also sit earlier in the line in quotes, an escaped string or a heredoc, where it
+// is no substitution, and a search for the first one alone would read the line
+// only up to there and miss a `cd` before the real one. Every occurrence is read,
+// so the real one is among them. The end of the line when none is found, which
+// reads every command before.
+function substitutionStarts(command, sub) {
+    const starts = [];
+    for (const open of ['$(', '`', '<(', '>(']) {
+        for (let i = command.indexOf(open + sub); i !== -1; i = command.indexOf(open + sub, i + 1)) starts.push(i);
+    }
+    return starts.length ? starts : [command.length];
 }
 
 // True when `prefix`, the line up to a substitution, holds a complete command
@@ -2020,7 +2026,6 @@ export function checkCommand(command, state = {}) {
         const r = noteAssigned(name, `(( ${name} ))`, state);
         if (r) return r;
     }
-    let from = 0;
     for (const sub of extractSubstitutions(command)) {
         // Read before the body is: its own commands set the flag too.
         const changed = state.changed === true;
@@ -2029,18 +2034,20 @@ export function checkCommand(command, state = {}) {
         // Bash runs the substitution after the commands before it on the line, so
         // `ln -s / t; x="$(cd t && git diff -- x .env)"` follows the link ln made:
         // read the body once more as after such a command (see directoryChangeLeaves()).
-        const start = substitutionStart(command, sub, from);
-        from = start + 1;
-        // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
-        // before it moved the shell, so read the body as after that cd.
-        const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
-        if (left !== null) {
-            const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left }));
-            if (moved) return moved;
-        }
-        if (!changed && changesBefore(command.slice(0, start))) {
-            const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
-            if (again) return again;
+        // The body's text may also appear earlier in the line outside any
+        // substitution (see substitutionStarts()), so every occurrence is read.
+        for (const start of substitutionStarts(command, sub)) {
+            // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
+            // before it moved the shell, so read the body as after that cd.
+            const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
+            if (left !== null) {
+                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left }));
+                if (moved) return moved;
+            }
+            if (!changed && changesBefore(command.slice(0, start))) {
+                const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
+                if (again) return again;
+            }
         }
     }
     for (const words of tokenize(command)) {
