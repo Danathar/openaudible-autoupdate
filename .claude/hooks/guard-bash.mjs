@@ -1810,8 +1810,11 @@ function checkSegment(words, state) {
         return null;
     }
     // `cd /tmp && git diff -- x .env`: see directoryChangeLeaves().
-    const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env, state.changed === true);
+    const changedBefore = state.changed === true;
+    const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env, changedBefore);
     if (moved !== null && state.leftCheckout === undefined) state.leftCheckout = moved;
+    // `changedBefore` is what earlier commands did; this command's own mark below
+    // must not count against its own `git -C DIR`.
     // A command that is no directory change or plain git read may have made the
     // directory a later cd names, which the disk read there cannot see yet.
     if (!['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, args)) state.changed = true;
@@ -1867,7 +1870,7 @@ function checkSegment(words, state) {
         if (state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) return blockGitPath('PATH=... git');
         const refusal = checkGit(args, inlineEnv, state.exportedEnv ?? {});
         if (refusal) return refusal;
-        const gitMoved = gitDirectoryLeaves(args, state.changed === true);
+        const gitMoved = gitDirectoryLeaves(args, changedBefore);
         if (gitMoved !== null) {
             return block(
                 `Blocked: \`${gitMoved}\` starts git outside this checkout, where every operand check here resolves ` +
