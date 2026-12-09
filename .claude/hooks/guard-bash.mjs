@@ -1970,6 +1970,27 @@ function changesBefore(prefix) {
     });
 }
 
+// The words of the command a segment runs, read as checkSegment() reads them:
+// leading NAME=value words and shell keywords (`if`, `then`, `do`, `while`, `{`,
+// `!`, ...) are stepped over, and so are the wrappers (`time`, `builtin`,
+// `command`, `env`, ...) with their own options, down to the command they run.
+// Empty when the segment runs no command, or the wrapper only looks one up.
+function commandWords(words) {
+    let w = words.slice();
+    for (;;) {
+        while (w.length && (isAssignment(w[0]) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
+            // `function NAME { CMD; }` and `coproc NAME { CMD; }`: the body follows the name.
+            if (w[0] === 'function' || (w[0] === 'coproc' && w[2] === '{')) w.shift();
+            w.shift();
+        }
+        if (!w.length || !WRAPPERS.has(basename(w[0]))) return w;
+        w = expandWrapperOptions(basename(w[0]), w);
+        const idx = wrapperTarget(w);
+        if (idx === -1) return [];
+        w = w.slice(idx);
+    }
+}
+
 // The first directory change among the complete commands of `prefix`, the line
 // up to a substitution, that may move the shell out of the checkout, as
 // directoryChangeLeaves() shows it; null when none does. Bash runs the
@@ -1982,10 +2003,8 @@ function leavesBefore(prefix, state) {
     const cdpath = state.cdpath || 'CDPATH' in process.env;
     let changed = state.changed === true;
     for (const words of tokenize(`${prefix} :`).slice(0, -1)) {
-        const first = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w));
-        if (first === -1) continue;
-        let rest = words.slice(first);
-        while (rest.length > 1 && (rest[0] === 'builtin' || rest[0] === 'command')) rest = rest.slice(1);
+        const rest = commandWords(words);
+        if (!rest.length) continue;
         const cmd = basename(rest[0]);
         const moved = directoryChangeLeaves(cmd, rest.slice(1), cdpath, changed);
         if (moved !== null) return moved;
