@@ -1970,6 +1970,30 @@ function changesBefore(prefix) {
     });
 }
 
+// The first directory change among the complete commands of `prefix`, the line
+// up to a substitution, that may move the shell out of the checkout, as
+// directoryChangeLeaves() shows it; null when none does. Bash runs the
+// substitution after those commands, so `cd /tmp; x=$(git diff -- x .env)`
+// runs git in /tmp just as `cd /tmp && git diff -- x .env` does. `changed`
+// follows the commands as checkSegment() does, so a link made earlier in the
+// prefix is followed by a later relative `cd`. The command the substitution is
+// part of runs after it and is left out, as in changesBefore().
+function leavesBefore(prefix, state) {
+    const cdpath = state.cdpath || 'CDPATH' in process.env;
+    let changed = state.changed === true;
+    for (const words of tokenize(`${prefix} :`).slice(0, -1)) {
+        const first = words.findIndex((w) => !/^[A-Za-z_][A-Za-z0-9_]*\+?=/.test(w));
+        if (first === -1) continue;
+        let rest = words.slice(first);
+        while (rest.length > 1 && (rest[0] === 'builtin' || rest[0] === 'command')) rest = rest.slice(1);
+        const cmd = basename(rest[0]);
+        const moved = directoryChangeLeaves(cmd, rest.slice(1), cdpath, changed);
+        if (moved !== null) return moved;
+        if (!['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, rest.slice(1))) changed = true;
+    }
+    return null;
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -1988,6 +2012,13 @@ export function checkCommand(command, state = {}) {
         // read the body once more as after such a command (see directoryChangeLeaves()).
         const start = substitutionStart(command, sub, from);
         from = start + 1;
+        // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
+        // before it moved the shell, so read the body as after that cd.
+        const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
+        if (left !== null) {
+            const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left }));
+            if (moved) return moved;
+        }
         if (!changed && changesBefore(command.slice(0, start))) {
             const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
             if (again) return again;
