@@ -549,9 +549,10 @@ function assignedNames(cmd, args) {
         }
         return names;
     }
-    if (cmd === 'let') {
-        return args.map((a) => a.match(/^([A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?)(?:[-+*/%&|^]|<<|>>)?=/)?.[1]).filter((n) => n !== undefined);
-    }
+    // Each `let` operand is arithmetic, and one with no space in it is one word:
+    // `let x=HOME=1` and `let n=1 m=HOME=1` assign HOME though the first name is
+    // x or n, so every name in every operand is taken as assigned.
+    if (cmd === 'let') return args.flatMap(arithmeticTextNames);
     return [];
 }
 
@@ -567,15 +568,79 @@ function assignedNames(cmd, args) {
 // `( echo PATH )` names nothing.
 const ARITHMETIC_NAME = /(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*/g;
 
+// bash reads more text as arithmetic than the `((` forms: the body of the legacy
+// `$[ ... ]` spelling of `$(( ... ))`, the offset and the length of a substring
+// expansion (`${x:HOME=1}`, `${x:0:HOME=1}`), each operand of `let`, and both
+// sides of a number comparison in `[[ ]]`. Each assigns as `(( ))` does.
+
+// Every whole name in a piece of arithmetic text, less the ones a `$` expands:
+// bash puts their value in place before the arithmetic runs, so `$HOME` or
+// `${#PATH}` there is read and never assigned.
+function arithmeticTextNames(text) {
+    return text.replace(/\$\{?[#!]?[A-Za-z_][A-Za-z0-9_]*/g, ' ').match(ARITHMETIC_NAME) ?? [];
+}
+
+// The index of the `close` mark that matches the `open` at `start`, or the
+// length of `text` when none does.
+function closeDelimiter(text, start, open, close) {
+    let depth = 0;
+    for (let k = start; k < text.length; k++) {
+        if (text[k] === '\\') k++;
+        else if (text[k] === open) depth++;
+        else if (text[k] === close && --depth === 0) return k;
+    }
+    return text.length;
+}
+
+// The arithmetic text of a `${name:offset:length}` substring expansion that
+// opens at text[i], or null. `${x:-y}`, `${x:=y}`, `${x:+y}` and `${x:?y}` are
+// other expansions.
+function substringArithmetic(text, i) {
+    const end = closeDelimiter(text, i + 1, '{', '}');
+    const inner = text.slice(i + 2, end);
+    const parameter = inner.match(/^[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[[^\]]*\])?/);
+    if (parameter === null) return null;
+    const rest = inner.slice(parameter[0].length);
+    return rest.startsWith(':') && !'-=+?'.includes(rest[1] ?? '-') ? rest.slice(1) : null;
+}
+
 function arithmeticNames(input) {
     const names = [];
     walkExpanded(input, (text, i, inDouble) => {
+        if (text[i] === '$' && text[i + 1] === '[') {
+            const end = closeDelimiter(text, i + 1, '[', ']');
+            names.push(...arithmeticTextNames(text.slice(i + 2, end)));
+            return undefined;
+        }
+        if (text[i] === '$' && text[i + 1] === '{') {
+            const arithmetic = substringArithmetic(text, i);
+            if (arithmetic !== null) names.push(...arithmeticTextNames(arithmetic));
+            return undefined;
+        }
         if (text[i] !== '(' || text[i + 1] !== '(' || (inDouble && text[i - 1] !== '$')) return undefined;
         const end = closeParen(text, i + 1);
         names.push(...(text.slice(i + 2, end).match(ARITHMETIC_NAME) ?? []));
         return end;
     });
     return names;
+}
+
+// A `declare`, `typeset` or `local` that gives a variable the integer (-i) or
+// reference (-n) attribute. After `declare -i n`, `n=HOME=1` is arithmetic and
+// assigns HOME; after `declare -n r=HOME`, `r=/tmp` assigns HOME itself. The
+// attribute outlives the command that declares it, within the string, so every
+// name in a string that declares one is read as assigned (see
+// attributeNamedEnvironment()).
+const ATTRIBUTE_DECLARATION = /(?<![\w./-])(?:declare|typeset|local)(?:\s+[-+][A-Za-z]+)*?\s+-[A-Za-z]*[in]/;
+
+// The name HOME, XDG_CONFIG_HOME, PATH or GIT_CONFIG_* in a command string that
+// also declares an integer or reference variable, or undefined. A name that is
+// only read counts too, which only refuses more.
+function attributeNamedEnvironment(command) {
+    if (!ATTRIBUTE_DECLARATION.test(command)) return undefined;
+    return arithmeticTextNames(command).find(
+        (name) => CONFIG_HOME_ENV.test(name) || PATH_ENV.test(name) || name.includes('GIT_CONFIG')
+    );
 }
 
 // The words that name the project root to a `cd` without spelling its path.
@@ -654,13 +719,13 @@ function treeReader(cmd, args) {
 // `git -C /tmp diff -- x .env` ran git outside any repository, where it fell
 // back to --no-index on its own and printed both files, the same move as
 // `cd /tmp && git diff -- x .env`.
-function gitDirectoryLeaves(args) {
+function gitDirectoryLeaves(args, changed = false) {
     let base = '';
     for (let i = 0; i < args.length && args[i].startsWith('-'); i += GIT_OPTIONS_WITH_VALUE.includes(args[i]) ? 2 : 1) {
         if (args[i] !== '-C') continue;
         const dir = args[i + 1] ?? '';
         const target = base && !dir.startsWith('/') && !/^[-+~$]/.test(dir) ? `${base}/${dir}` : dir;
-        if (directoryChangeLeaves('cd', [target], false) !== null) return `git -C ${dir}`;
+        if (directoryChangeLeaves('cd', [target], false, changed) !== null) return `git -C ${dir}`;
         base = target.startsWith('/') || PROJECT_DIRECTORY_WORDS.has(target) ? '' : target;
     }
     return null;
@@ -1602,7 +1667,17 @@ function checkSegment(words, state) {
         }
         // Look through the wrapper to the command it runs: skip its own options
         // (and their values), NAME=value words, and operands such as timeout's duration.
-        const idx = wrapperTarget(w);
+        let idx = wrapperTarget(w);
+        // The shared reader takes any -v among the words as `command -v`, a lookup
+        // that runs nothing. Only an option of `command` itself is that:
+        // `command -p printf -v HOME 1` runs printf, whose -v is its own.
+        if (idx === -1 && cmd === 'command') {
+            let k = 1;
+            while (k < w.length && w[k].startsWith('-') && w[k] !== '--') k++;
+            const lookup = w.slice(1, k).some((a) => /^-[a-zA-Z]*[vV]/.test(a));
+            if (w[k] === '--') k++;
+            if (!lookup && k < w.length) idx = k;
+        }
         for (const x of w.slice(1, idx === -1 ? w.length : idx)) {
             if (isAssignment(x)) {
                 const eq = x.indexOf('=');
@@ -1707,6 +1782,14 @@ function checkSegment(words, state) {
         const r = noteAssigned(name, `${cmd} ${name}`, state);
         if (r) return r;
     }
+    // Both sides of a number comparison in `[[ ]]` are arithmetic, so
+    // `[[ x=HOME=1 -eq 1 ]]` assigns HOME. A name a `$` expands is only read.
+    if (cmd === '[[' && args.some((a) => ['-eq', '-ne', '-lt', '-le', '-gt', '-ge'].includes(a))) {
+        for (const name of args.flatMap(arithmeticTextNames)) {
+            const r = noteAssigned(name, `[[ ${name} ]]`, state);
+            if (r) return r;
+        }
+    }
     // `unset GIT_CONFIG_COUNT` removes the settings env for every later command,
     // and so do `unset ${!GIT_CONFIG@}` and `v=GIT_CONFIG_COUNT; unset $v`.
     if (cmd === 'unset') {
@@ -1784,7 +1867,7 @@ function checkSegment(words, state) {
         if (state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) return blockGitPath('PATH=... git');
         const refusal = checkGit(args, inlineEnv, state.exportedEnv ?? {});
         if (refusal) return refusal;
-        const gitMoved = gitDirectoryLeaves(args);
+        const gitMoved = gitDirectoryLeaves(args, state.changed === true);
         if (gitMoved !== null) {
             return block(
                 `Blocked: \`${gitMoved}\` starts git outside this checkout, where every operand check here resolves ` +
@@ -2025,6 +2108,16 @@ export function checkCommand(command, state = {}) {
     for (const name of arithmeticNames(command)) {
         const r = noteAssigned(name, `(( ${name} ))`, state);
         if (r) return r;
+    }
+    const attributed = attributeNamedEnvironment(command);
+    if (attributed !== undefined) {
+        return block(
+            `Blocked: this command gives a variable the integer (-i) or reference (-n) attribute and also names ` +
+                `\`${attributed}\`. After \`declare -i n\`, \`n=${attributed}=1\` assigns ${attributed} as arithmetic, and ` +
+                `after \`declare -n r=${attributed}\`, \`r=x\` assigns it itself, with no NAME=value word for it either ` +
+                'way, and HOME, PATH and the GIT_CONFIG_* settings env reach git. Use another variable name, or leave ' +
+                'the attribute off.'
+        );
     }
     for (const sub of extractSubstitutions(command)) {
         // Read before the body is: its own commands set the flag too.
