@@ -115,9 +115,15 @@ Rules that never bend, whatever the task says:
     `XDG_CONFIG_HOME` set in front of git, as a statement of its own, or with
     `export`, `declare`, `typeset`, `local` or `readonly`; a `GIT_CONFIG_*`
     variable overwritten by a statement of its own; any of those names assigned
-    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let` or a
-    `for` or `select` loop, or named in an arithmetic expression
-    (`(( HOME = 1 ))`); and git run after `PATH` was changed, because bash may
+    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let` (in any
+    operand, so `let n=1 m=HOME=1` counts) or a `for` or `select` loop, or named
+    in an arithmetic expression (`(( HOME = 1 ))`, the legacy `$[ ... ]`, the
+    offset or length of a substring expansion such as `${x:HOME=1}`, or either
+    side of `[[ ... -eq ... ]]` and the other number comparisons); a command
+    that gives a variable the integer or reference attribute (`declare -i`,
+    `declare -n`, also `typeset` and `local`) and also names any of those
+    variables, since `n=HOME=1` or `r=/tmp` then assigns `HOME` with no
+    `HOME=` word; and git run after `PATH` was changed, because bash may
     then find a committed file named `git` first.
   - Starting git somewhere else: git after a `cd`, `pushd` or `popd` that may
     leave the checkout, including a relative `cd` that follows a command such
@@ -131,7 +137,10 @@ Rules that never bend, whatever the task says:
     namespace options move it; git behind `systemd-run`, `flatpak-spawn` or
     `bwrap`, whatever their arguments; and any git while the session's working directory, kept from an
     earlier call, is outside the checkout. `cd tests && git log` and
-    `git -C tests log` are not refused. From outside the checkout, run
+    `git -C tests log` are not refused, unless an earlier command in the same
+    call (`mv`, `cp`, `ln -s`, `git checkout`) may have replaced `tests` with a
+    link out of the checkout; a relative `git -C DIR` is then refused like a
+    relative `cd`. From outside the checkout, run
     `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first.
   - The same commands written less directly. Later lines, the commands after
     `&&` or `;` and the bodies of compound commands (`if`, `for`, `!`) are
