@@ -107,6 +107,11 @@ const allowed = [
     'x=$(cd tests && git log -1); ls',
     'git log -1; x="$(cd tests && git log -1)"',
     'x=$(cd tests && git log -1 | head)',
+    // a cd to the project root or inside the checkout before the substitution leaves git where it was
+    'cd "$CLAUDE_PROJECT_DIR"; x=$(git status)',
+    'cd tests && echo "$(git log -1)"',
+    'cd ./tests; x=$(git log -1)',
+    'cd /tmp; x=$(ls)',
     // a cd, pushd, plain git read or NAME=value before the substitution makes no folder it could follow
     'cd tests; x=$(cd unit && git log -1)',
     'pushd tests; x=$(cd unit && git log -1)',
@@ -660,6 +665,31 @@ const blocked = [
     // a substitution runs after the commands before it on the line, so it follows the link too
     ['ln -s / t; x="$(cd t && git diff -- x .env)"', 'may move the shell out of this checkout'],
     ['ln -s / t; x=$(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
+    // a substitution runs after the cd before it on the line, so git in the body runs where that cd went
+    ['cd /tmp && echo "$(git diff -- x .env)"', 'may move the shell out of this checkout'],
+    ['cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['cd /tmp; cat <(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['popd; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['cd /tmp; x=`git log -1`', 'may move the shell out of this checkout'],
+    ['builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    ['cd /tmp; y=$(true; x=$(git log -1))', 'may move the shell out of this checkout'],
+    ['ln -s / t; cd t; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // the cd may sit behind a keyword or wrapper, as it may before a plain git
+    ['if true; then cd /tmp; fi; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['{ cd /tmp; }; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['! cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['time cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['time -p cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['while true; do cd /tmp; x=$(git diff -- x .env); done', 'may move the shell out of this checkout'],
+    ['command builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // the body's text may also sit earlier in the line, outside any substitution
+    ['echo \'$(git diff -- x .env)\'; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo \'`git diff -- x .env`\'; cd /tmp; x=`git diff -- x .env`', 'may move the shell out of this checkout'],
+    ['echo \\\\$(git diff -- x .env); cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo "\\\\$(git diff -- x .env)"; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['cat <<\'E\'\n$(git diff -- x .env)\nE\ncd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['echo \'$(git log -1)\'; cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    ['FOO=1 cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     ['ln -s / t; echo $(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
     ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],
     ['ln -s /tmp t\nx=$(cd t && git log -1)', 'may move the shell out of this checkout'],

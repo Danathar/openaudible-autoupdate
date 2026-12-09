@@ -1946,13 +1946,19 @@ function checkSegment(words, state) {
     return checkUnlistedProgram(w, inlineEnv, state);
 }
 
-// Where the substitution with body `sub` opens in `command`, at or after `from`;
-// the end of the line when it cannot be found, which reads every command before.
-function substitutionStart(command, sub, from) {
-    const starts = ['$(', '`', '<(', '>(']
-        .map((open) => command.indexOf(open + sub, from))
-        .filter((i) => i !== -1);
-    return starts.length ? Math.min(...starts) : command.length;
+// Every place the substitution with body `sub` may open in `command`: each
+// occurrence of its text after `$(`, a backtick, `<(` or `>(`. The same text can
+// also sit earlier in the line in quotes, an escaped string or a heredoc, where it
+// is no substitution, and a search for the first one alone would read the line
+// only up to there and miss a `cd` before the real one. Every occurrence is read,
+// so the real one is among them. The end of the line when none is found, which
+// reads every command before.
+function substitutionStarts(command, sub) {
+    const starts = [];
+    for (const open of ['$(', '`', '<(', '>(']) {
+        for (let i = command.indexOf(open + sub); i !== -1; i = command.indexOf(open + sub, i + 1)) starts.push(i);
+    }
+    return starts.length ? starts : [command.length];
 }
 
 // True when `prefix`, the line up to a substitution, holds a complete command
@@ -1970,6 +1976,49 @@ function changesBefore(prefix) {
     });
 }
 
+// The words of the command a segment runs, read as checkSegment() reads them:
+// leading NAME=value words and shell keywords (`if`, `then`, `do`, `while`, `{`,
+// `!`, ...) are stepped over, and so are the wrappers (`time`, `builtin`,
+// `command`, `env`, ...) with their own options, down to the command they run.
+// Empty when the segment runs no command, or the wrapper only looks one up.
+function commandWords(words) {
+    let w = words.slice();
+    for (;;) {
+        while (w.length && (isAssignment(w[0]) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
+            // `function NAME { CMD; }` and `coproc NAME { CMD; }`: the body follows the name.
+            if (w[0] === 'function' || (w[0] === 'coproc' && w[2] === '{')) w.shift();
+            w.shift();
+        }
+        if (!w.length || !WRAPPERS.has(basename(w[0]))) return w;
+        w = expandWrapperOptions(basename(w[0]), w);
+        const idx = wrapperTarget(w);
+        if (idx === -1) return [];
+        w = w.slice(idx);
+    }
+}
+
+// The first directory change among the complete commands of `prefix`, the line
+// up to a substitution, that may move the shell out of the checkout, as
+// directoryChangeLeaves() shows it; null when none does. Bash runs the
+// substitution after those commands, so `cd /tmp; x=$(git diff -- x .env)`
+// runs git in /tmp just as `cd /tmp && git diff -- x .env` does. `changed`
+// follows the commands as checkSegment() does, so a link made earlier in the
+// prefix is followed by a later relative `cd`. The command the substitution is
+// part of runs after it and is left out, as in changesBefore().
+function leavesBefore(prefix, state) {
+    const cdpath = state.cdpath || 'CDPATH' in process.env;
+    let changed = state.changed === true;
+    for (const words of tokenize(`${prefix} :`).slice(0, -1)) {
+        const rest = commandWords(words);
+        if (!rest.length) continue;
+        const cmd = basename(rest[0]);
+        const moved = directoryChangeLeaves(cmd, rest.slice(1), cdpath, changed);
+        if (moved !== null) return moved;
+        if (!['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, rest.slice(1))) changed = true;
+    }
+    return null;
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -1977,7 +2026,6 @@ export function checkCommand(command, state = {}) {
         const r = noteAssigned(name, `(( ${name} ))`, state);
         if (r) return r;
     }
-    let from = 0;
     for (const sub of extractSubstitutions(command)) {
         // Read before the body is: its own commands set the flag too.
         const changed = state.changed === true;
@@ -1986,11 +2034,20 @@ export function checkCommand(command, state = {}) {
         // Bash runs the substitution after the commands before it on the line, so
         // `ln -s / t; x="$(cd t && git diff -- x .env)"` follows the link ln made:
         // read the body once more as after such a command (see directoryChangeLeaves()).
-        const start = substitutionStart(command, sub, from);
-        from = start + 1;
-        if (!changed && changesBefore(command.slice(0, start))) {
-            const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
-            if (again) return again;
+        // The body's text may also appear earlier in the line outside any
+        // substitution (see substitutionStarts()), so every occurrence is read.
+        for (const start of substitutionStarts(command, sub)) {
+            // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
+            // before it moved the shell, so read the body as after that cd.
+            const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
+            if (left !== null) {
+                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left }));
+                if (moved) return moved;
+            }
+            if (!changed && changesBefore(command.slice(0, start))) {
+                const again = checkCommand(sub, Object.assign(Object.create(state), { changed: true }));
+                if (again) return again;
+            }
         }
     }
     for (const words of tokenize(command)) {
