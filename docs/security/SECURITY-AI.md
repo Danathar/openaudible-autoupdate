@@ -119,7 +119,8 @@ Rules that never bend, whatever the task says:
     operand, so `let n=1 m=HOME=1` counts) or a `for` or `select` loop, or named
     in an arithmetic expression (`(( HOME = 1 ))`, the legacy `$[ ... ]`, the
     offset or length of a substring expansion such as `${x:HOME=1}`, or either
-    side of `[[ ... -eq ... ]]` and the other number comparisons); a command
+    side of `[[ ... -eq ... ]]` and the other number comparisons, where any name
+    in that `[[ ]]` counts, also across `&&`, `||` and parentheses); a command
     that gives a variable the integer or reference attribute (`declare -i`,
     `declare -n`, also `typeset` and `local`) and also names any of those
     variables, since `n=HOME=1` or `r=/tmp` then assigns `HOME` with no

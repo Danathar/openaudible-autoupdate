@@ -598,9 +598,12 @@ function closeDelimiter(text, start, open, close) {
 function substringArithmetic(text, i) {
     const end = closeDelimiter(text, i + 1, '{', '}');
     const inner = text.slice(i + 2, end);
-    const parameter = inner.match(/^[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(?:\[[^\]]*\])?/);
+    const parameter = inner.match(/^[#!]?(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])/);
     if (parameter === null) return null;
-    const rest = inner.slice(parameter[0].length);
+    let after = parameter[0].length;
+    // A subscript may hold subscripts of its own (`${a[a[0]]:1}`).
+    if (inner[after] === '[') after = closeDelimiter(inner, after, '[', ']') + 1;
+    const rest = inner.slice(after);
     return rest.startsWith(':') && !'-=+?'.includes(rest[1] ?? '-') ? rest.slice(1) : null;
 }
 
@@ -625,6 +628,43 @@ function arithmeticNames(input) {
     return names;
 }
 
+// The index of the `]]` that closes a `[[` whose text starts at `from`, or the
+// length of `text` when none does. A `]]` in quotes or in a substitution is text.
+function closeTest(text, from) {
+    let quote = null;
+    for (let k = from; k < text.length; k++) {
+        const c = text[k];
+        if (c === '\\' && quote !== "'") k++;
+        else if (quote) {
+            if (c === quote) quote = null;
+        } else if (c === "'" || c === '"') quote = c;
+        else if (c === '$' && text[k + 1] === '(') k = closeParen(text, k + 2) - 1;
+        else if (c === ']' && text[k + 1] === ']' && /[\s)]/.test(text[k - 1]) && /^[\s;&|()<>]?$/.test(text[k + 2] ?? '')) return k;
+    }
+    return text.length;
+}
+
+// The names in each `[[ ]]` that compares numbers. Both sides of such a
+// comparison are arithmetic, so `[[ x=HOME=1 -eq 1 ]]` assigns HOME. The whole
+// span is read from the command line, because the reader splits it at `&&`,
+// `||` and parens, which leaves `x=HOME=1 -eq 1` in a segment with no `[[`.
+// Every name in a span with a number comparison is taken, whichever side of
+// `&&` or `||` it is on, which only refuses more.
+function numberTestNames(input) {
+    const names = [];
+    walkExpanded(input.replace(/\\\n/g, ''), (text, i, inDouble) => {
+        if (inDouble || !text.startsWith('[[', i) || !/^[\s;&|()]?$/.test(text[i - 1] ?? '') || !/[\s(]/.test(text[i + 2] ?? '')) {
+            return undefined;
+        }
+        const words = tokenize(text.slice(i + 2, closeTest(text, i + 2))).flat();
+        if (words.some((w) => NUMBER_COMPARISONS.has(w))) names.push(...words.flatMap(arithmeticTextNames));
+        return undefined;
+    });
+    return names;
+}
+
+const NUMBER_COMPARISONS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
+
 // A `declare`, `typeset` or `local` that gives a variable the integer (-i) or
 // reference (-n) attribute. After `declare -i n`, `n=HOME=1` is arithmetic and
 // assigns HOME; after `declare -n r=HOME`, `r=/tmp` assigns HOME itself. The
@@ -633,6 +673,27 @@ function arithmeticNames(input) {
 // attributeNamedEnvironment()).
 const ATTRIBUTE_DECLARATION = /(?<![\w./-])(?:declare|typeset|local)(?:\s+[-+][A-Za-z]+)*?\s+-[A-Za-z]*[in]/;
 
+// True when a command in the string declares such a variable. The declaration
+// has to be a command the string runs, so a commit message or a search pattern
+// that mentions one is not. `eval`, `source`, `.`, `trap` and a command name
+// that is expanded at run time can run text from elsewhere in the string, so
+// behind one of those the text of the whole string is searched instead.
+function declaresAttribute(command, readings) {
+    return tokenize(command).some((words) => {
+        const [first, ...args] = commandWords(words);
+        if (first === undefined) return false;
+        if (['eval', 'source', '.', 'trap'].includes(first) || /[$`{*?]/.test(first)) {
+            return readings.some((text) => ATTRIBUTE_DECLARATION.test(text));
+        }
+        if (!['declare', 'typeset', 'local'].includes(first)) return false;
+        for (const a of args) {
+            if (a === '--' || !/^[-+]/.test(a)) return false;
+            if (/^-[A-Za-z]*[in]/.test(a)) return true;
+        }
+        return false;
+    });
+}
+
 // The name HOME, XDG_CONFIG_HOME, PATH or GIT_CONFIG_* in a command string that
 // also declares an integer or reference variable, or undefined. A name that is
 // only read counts too, which only refuses more. The string is read both as
@@ -640,7 +701,7 @@ const ATTRIBUTE_DECLARATION = /(?<![\w./-])(?:declare|typeset|local)(?:\s+[-+][A
 // into HOME before the builtin sees it.
 function attributeNamedEnvironment(command) {
     const readings = [command, tokenize(command).map((words) => words.join(' ')).join(' ; ')];
-    if (!readings.some((text) => ATTRIBUTE_DECLARATION.test(text))) return undefined;
+    if (!declaresAttribute(command, readings)) return undefined;
     return readings
         .flatMap(arithmeticTextNames)
         .find((name) => CONFIG_HOME_ENV.test(name) || PATH_ENV.test(name) || name.includes('GIT_CONFIG'));
@@ -1785,14 +1846,6 @@ function checkSegment(words, state) {
         const r = noteAssigned(name, `${cmd} ${name}`, state);
         if (r) return r;
     }
-    // Both sides of a number comparison in `[[ ]]` are arithmetic, so
-    // `[[ x=HOME=1 -eq 1 ]]` assigns HOME. A name a `$` expands is only read.
-    if (cmd === '[[' && args.some((a) => ['-eq', '-ne', '-lt', '-le', '-gt', '-ge'].includes(a))) {
-        for (const name of args.flatMap(arithmeticTextNames)) {
-            const r = noteAssigned(name, `[[ ${name} ]]`, state);
-            if (r) return r;
-        }
-    }
     // `unset GIT_CONFIG_COUNT` removes the settings env for every later command,
     // and so do `unset ${!GIT_CONFIG@}` and `v=GIT_CONFIG_COUNT; unset $v`.
     if (cmd === 'unset') {
@@ -2113,6 +2166,10 @@ export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
     for (const name of arithmeticNames(command)) {
         const r = noteAssigned(name, `(( ${name} ))`, state);
+        if (r) return r;
+    }
+    for (const name of numberTestNames(command)) {
+        const r = noteAssigned(name, `[[ ${name} ]]`, state);
         if (r) return r;
     }
     const attributed = attributeNamedEnvironment(command);

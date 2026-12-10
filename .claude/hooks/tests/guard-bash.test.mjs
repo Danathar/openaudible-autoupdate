@@ -63,6 +63,12 @@ const allowed = [
     // reading HOME, or setting it for a program other than git, is not refused
     'echo "$HOME" && git status',
     'echo "$HOME"',
+    // mentioning a declaration is not running one
+    'git commit -m "docs: explain declare -n and HOME"',
+    "grep -rn 'local -i' docs && echo \"$PATH\" && git status",
+    // a [[ ]] that only reads HOME, and one that compares no numbers
+    '[[ -d $HOME && 1 -eq 1 ]] && git log -1',
+    '[[ ( -n HOME ) ]] && git log -1',
     "env --split-string 'git log -1'",
     'TZ=UTC; git log -1',
     'MYHOME=x; git log -1',
@@ -611,6 +617,19 @@ const blocked = [
     ['f() { local -n r=PA""TH; r=planted; git log -1; }; f', 'integer (-i) or reference (-n)'],
     ['"declare" -i n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
     ["declare '-n' r=HOME; r=/tmp; git log -p", 'integer (-i) or reference (-n)'],
+    ['builtin declare -i n; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ['if true; then declare -g -i n; fi; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ['eval "declare -i n"; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ["source /dev/stdin <<< 'declare -n r=HOME'; r=/tmp; git log -p", 'integer (-i) or reference (-n)'],
+    ['$(true) declare -i n; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    // number comparisons in [[ ]] behind &&, || and parentheses
+    ['[[ 1 -eq 1 && x=HOME=1 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ 1 -eq 2 || x=HOME=1 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ ( x=HOME=1 -eq 1 ) ]]; git log -p', 'global config'],
+    ['[[ -n "]]" && "x=HOM""E=1" -eq 1 ]]; git log -p', 'global config'],
+    ['if [[ -n a &&\n x=HOME=1 -gt 0 ]]; then git log -p; fi', 'global config'],
+    // a substring offset behind a nested array subscript
+    ['a=(abc); echo ${a[a[0]]:HOME=1}; git log -p', 'global config'],
     ['read GIT_CONFIG_VALUE_0 <<< all; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['printf -v GIT_CONFIG_COUNT %s 0; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for GIT_CONFIG_COUNT in 0; do git log -p; done', 'overwrites the GIT_CONFIG_* settings env'],
