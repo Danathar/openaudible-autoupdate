@@ -635,12 +635,15 @@ const ATTRIBUTE_DECLARATION = /(?<![\w./-])(?:declare|typeset|local)(?:\s+[-+][A
 
 // The name HOME, XDG_CONFIG_HOME, PATH or GIT_CONFIG_* in a command string that
 // also declares an integer or reference variable, or undefined. A name that is
-// only read counts too, which only refuses more.
+// only read counts too, which only refuses more. The string is read both as
+// typed and as its words with the quotes removed, since bash joins `HOM""E`
+// into HOME before the builtin sees it.
 function attributeNamedEnvironment(command) {
-    if (!ATTRIBUTE_DECLARATION.test(command)) return undefined;
-    return arithmeticTextNames(command).find(
-        (name) => CONFIG_HOME_ENV.test(name) || PATH_ENV.test(name) || name.includes('GIT_CONFIG')
-    );
+    const readings = [command, tokenize(command).map((words) => words.join(' ')).join(' ; ')];
+    if (!readings.some((text) => ATTRIBUTE_DECLARATION.test(text))) return undefined;
+    return readings
+        .flatMap(arithmeticTextNames)
+        .find((name) => CONFIG_HOME_ENV.test(name) || PATH_ENV.test(name) || name.includes('GIT_CONFIG'));
 }
 
 // The words that name the project root to a `cd` without spelling its path.

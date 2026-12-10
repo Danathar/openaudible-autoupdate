@@ -604,6 +604,13 @@ const blocked = [
     ['mapfile -t HOME < list; git log -p', 'global config'],
     ['let HOME=1; git log -p', 'global config'],
     ['getopts ab HOME; git log -p', 'global config'],
+    // integer and reference declarations, with the name or the option quoted
+    ['declare -n r=HOM""E; r=/tmp; git log -p', 'integer (-i) or reference (-n)'],
+    ["typeset -i n; n=HO'ME'=1; git log -p", 'integer (-i) or reference (-n)'],
+    ['declare -n r=GIT_CONF""IG_COUNT; r=0; git log -p', 'integer (-i) or reference (-n)'],
+    ['f() { local -n r=PA""TH; r=planted; git log -1; }; f', 'integer (-i) or reference (-n)'],
+    ['"declare" -i n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ["declare '-n' r=HOME; r=/tmp; git log -p", 'integer (-i) or reference (-n)'],
     ['read GIT_CONFIG_VALUE_0 <<< all; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['printf -v GIT_CONFIG_COUNT %s 0; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for GIT_CONFIG_COUNT in 0; do git log -p; done', 'overwrites the GIT_CONFIG_* settings env'],
