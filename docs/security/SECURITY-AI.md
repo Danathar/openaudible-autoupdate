@@ -96,8 +96,8 @@ Rules that never bend, whatever the task says:
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:
   - A plain file read through git: `git diff` with a path outside the checkout
-    among its operands, written absolute, with `../`, with a tilde or with
-    `$HOME/` or `${HOME}/` (`git diff /dev/null .env`,
+    among its operands, written absolute, with `../`, with a tilde or starting
+    with `$HOME`, `$PWD`, `$OLDPWD` or `$TMPDIR`, braced or not (`git diff /dev/null .env`,
     `git diff -- ~/.bashrc README.md`, `git diff -- $HOME/.bashrc README.md`), which can
     make git print the files; and `git --shallow-file`, which quotes a chosen
     file in its error.

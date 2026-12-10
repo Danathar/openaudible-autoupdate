@@ -1882,6 +1882,21 @@ test('a command still being read past the budget is refused, not left to the hoo
     assert.doesNotMatch(r.stderr, /internal error/);
 });
 
+test('many integer variable names do not stall the hook, since their values are read once', () => {
+    // Reading every argument again for each name grows with the square of the
+    // command, past the budget and then the hook timeout.
+    const command = `read ${'RANDOM '.repeat(20000)}<<< 1; git log -1`;
+    const r = spawnSync(process.execPath, [HOOK], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+        encoding: 'utf8',
+        timeout: 10000,
+        cwd: PROJECT,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT },
+    });
+    assert.equal(r.signal, null, 'hook timed out: integer values are read once per name');
+    assert.equal(r.status, 0, r.stderr);
+});
+
 test('a word of many wildcards cannot stall the hook into a timeout, so a command behind it is still refused (#142)', () => {
     // A `*`-heavy word compiled to a regexp (`.*.*.*…`) backtracks
     // exponentially against a non-matching name, inside a single uncancellable

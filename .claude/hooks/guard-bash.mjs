@@ -97,8 +97,9 @@
 //     payload's `cwd`. Commands that run no git (`cd "$CLAUDE_PROJECT_DIR"`,
 //     `ls`) still run from there.
 //   - git diff with a path outside the checkout among its operands, written
-//     absolute, relative (`../x`, read from the project root), with `~` or with
-//     `$HOME/` / `${HOME}/` (`git diff /dev/null .env`, `git diff ../x .env`,
+//     absolute, relative (`../x`, read from the project root), with `~` or
+//     starting with `$HOME`, `$PWD`, `$OLDPWD` or `$TMPDIR`, braced or not
+//     (`git diff /dev/null .env`, `git diff ../x .env`,
 //     `git diff -- $HOME/x .env`): git falls back to
 //     --no-index on its own and prints the files. A path inside the checkout
 //     is not refused.
@@ -537,6 +538,7 @@ function noteAssigned(name, what, state) {
 // noteAssigned() for each name: the first refusal, or null.
 function noteEach(names, what, state) {
     for (const name of names) {
+        spend();
         const r = noteAssigned(name, what, state);
         if (r) return r;
     }
@@ -751,11 +753,14 @@ const ATTRIBUTE_DECLARATION = /(?<![\w./-])(?:declare|typeset|local)(?:\s+[-+][A
 // that is expanded at run time can run text from elsewhere in the string, so
 // behind one of those the text of the whole string is searched instead.
 function declaresAttribute(command, readings) {
+    // Searched at most once, however many commands ask for it.
+    let found;
+    const anywhere = () => (found ??= readings.some((text) => ATTRIBUTE_DECLARATION.test(text)));
     return tokenize(command).some((words) => {
         const [first, ...args] = commandWords(words);
         if (first === undefined) return false;
         if (['eval', 'source', '.', 'trap'].includes(first) || /[$`{*?]/.test(first)) {
-            return readings.some((text) => ATTRIBUTE_DECLARATION.test(text));
+            return anywhere();
         }
         if (!['declare', 'typeset', 'local'].includes(first)) return false;
         for (const a of args) {
@@ -886,8 +891,10 @@ function diffOperandOutside(rest) {
             continue;
         }
         if (options && a.startsWith('-')) continue;
-        // `$HOME/x` and `${HOME}/x` are `~/x` once bash has expanded them.
-        if (a.startsWith('~') || /^\$\{?HOME\b/.test(a)) return a;
+        // `$HOME/x` and `${HOME}/x` are `~/x` once bash has expanded them. `$PWD`,
+        // `$OLDPWD` and `$TMPDIR` expand to a path that read literally looks
+        // inside: `$PWD/../x` climbs out, and an unset one leaves `/x`.
+        if (a.startsWith('~') || /^\$\{?(?:HOME|PWD|OLDPWD|TMPDIR)\b/.test(a)) return a;
         const real = realPathOf(resolve(root, a));
         if (real !== root && !real.startsWith(`${root}/`)) return a;
     }
@@ -1925,11 +1932,19 @@ function checkSegment(words, state) {
     }
     // `read HOME`, `printf -v HOME`, `mapfile PATH`, `let HOME=...`: the same
     // assignment as the statement, made by a builtin.
-    for (const name of assignedNames(cmd, args)) {
-        const what = `${cmd} ${name}`;
-        // `read RANDOM <<< HOME=7`: the value comes from the arguments or the input.
+    const assigned = assignedNames(cmd, args);
+    for (const name of assigned) {
+        spend();
+        const r = noteAssigned(name, `${cmd} ${name}`, state);
+        if (r) return r;
+    }
+    // `read RANDOM <<< HOME=7`: the value comes from the arguments or the input.
+    // They are the same for every name, so they are read once however many of
+    // the names are integer variables.
+    const integer = assigned.find((name) => INTEGER_VARIABLE.test(name));
+    if (integer !== undefined) {
         const values = [...args, hereString ?? '', heredocBody ?? ''];
-        const r = noteAssigned(name, what, state) ?? noteIntegerValue(name, values, what, state);
+        const r = noteIntegerValue(integer, values, `${cmd} ${integer}`, state);
         if (r) return r;
     }
     // `unset GIT_CONFIG_COUNT` removes the settings env for every later command,
