@@ -69,6 +69,14 @@ const allowed = [
     // a [[ ]] that only reads HOME, and one that compares no numbers
     '[[ -d $HOME && 1 -eq 1 ]] && git log -1',
     '[[ ( -n HOME ) ]] && git log -1',
+    // read-only git behind -C does not count as a change before the next one
+    'git -C tests status && git -C tests log -1',
+    'git -C . -C tests diff; cd tests && git log -1',
+    // subscripts and bash's integer variables that assign none of the guarded names
+    'echo "${a[$HOME]}" "${a[@]}"; git log -1',
+    'a[0]=1; b=([1]=x); git log -1',
+    'SECONDS=0; echo "$HOME"; git log -1',
+    '[[ -v a[0] && -v HOME ]] && git log -1',
     "env --split-string 'git log -1'",
     'TZ=UTC; git log -1',
     'MYHOME=x; git log -1',
@@ -630,6 +638,35 @@ const blocked = [
     ['if [[ -n a &&\n x=HOME=1 -gt 0 ]]; then git log -p; fi', 'global config'],
     // a substring offset behind a nested array subscript
     ['a=(abc); echo ${a[a[0]]:HOME=1}; git log -p', 'global config'],
+    // `$!` and `$1` end before the name that follows them
+    ['echo $[$!HOME=7]; git log -p', 'global config'],
+    ['echo $[$1HOME=7]; git log -p', 'global config'],
+    ['x=abc; echo ${x:$!HOME=7}; git log -p', 'global config'],
+    ['let $!HOME=7; git log -p', 'global config'],
+    ['[[ $!HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // a ]] inside backticks, ${} or a process substitution does not end the test
+    ['[[ -n `echo ]] ` && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ -n ${u:-]] } && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ -n "${u:-"]] "}" && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // array subscripts are arithmetic
+    ['echo ${a[HOME=7]}; git log -p', 'global config'],
+    ['echo "${#a[HOME=7]}"; git log -p', 'global config'],
+    ['a[HOME=7]=1; git log -p', 'global config'],
+    ['a[HOME = 7]+=1; git log -p', 'global config'],
+    ['a=([HOME=7]=1); git log -p', 'global config'],
+    ['declare a[HOME=7]=1; git log -p', 'global config'],
+    ["read 'a[HOME=7]' <<< 1; git log -p", 'global config'],
+    ["printf -v 'a[HOME=7]' 1; git log -p", 'global config'],
+    ['[[ -v a[HOME=7] ]]; git log -p', 'global config'],
+    ["test -v 'a[HOME=7]'; git log -p", 'global config'],
+    // so is a value given to one of bash's own integer variables
+    ['RANDOM=HOME=7; git log -p', 'global config'],
+    ['OPTIND=HOME=7; git log -p', 'global config'],
+    ['export SRANDOM=HOME=7; git log -p', 'global config'],
+    [': $SECONDS; SECONDS+=HOME=7; git log -p', 'global config'],
+    ['read HISTCMD <<< HOME=7; git log -p', 'global config'],
+    ['printf -v RANDOM HOME=7; git log -p', 'global config'],
+    ['for RANDOM in HOME=7; do git log -p; done', 'global config'],
     ['read GIT_CONFIG_VALUE_0 <<< all; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['printf -v GIT_CONFIG_COUNT %s 0; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for GIT_CONFIG_COUNT in 0; do git log -p; done', 'overwrites the GIT_CONFIG_* settings env'],

@@ -529,7 +529,27 @@ function noteAssigned(name, what, state) {
     if (CONFIG_HOME_ENV.test(base)) return blockConfigHome(what);
     if (base.includes('GIT_CONFIG')) return blockSettingsEnvOverwrite(what);
     if (PATH_ENV.test(base)) state.pathChanged = true;
+    // `read 'a[HOME=7]'`: the subscript of the name assigned is arithmetic.
+    const subscript = /^[A-Za-z_][A-Za-z0-9_]*\[([\s\S]*)\]/.exec(name);
+    return subscript === null ? null : noteEach(arithmeticTextNames(subscript[1]), what, state);
+}
+
+// noteAssigned() for each name: the first refusal, or null.
+function noteEach(names, what, state) {
+    for (const name of names) {
+        const r = noteAssigned(name, what, state);
+        if (r) return r;
+    }
     return null;
+}
+
+// Variables bash itself treats as integers (SECONDS once it has been read), so a
+// value assigned to one is arithmetic: `RANDOM=HOME=7` sets HOME.
+const INTEGER_VARIABLE = /^(?:RANDOM|SRANDOM|SECONDS|OPTIND|HISTCMD)(?:\+|\[[\s\S]*)?$/;
+
+// The names assigned by giving `name` the value held in `values`.
+function noteIntegerValue(name, values, what, state) {
+    return INTEGER_VARIABLE.test(name) ? noteEach(values.flatMap(arithmeticTextNames), what, state) : null;
 }
 
 // The words a builtin takes as the names it assigns. `read`, `mapfile` and
@@ -553,6 +573,8 @@ function assignedNames(cmd, args) {
     // `let x=HOME=1` and `let n=1 m=HOME=1` assign HOME though the first name is
     // x or n, so every name in every operand is taken as assigned.
     if (cmd === 'let') return args.flatMap(arithmeticTextNames);
+    // `test -v 'a[HOME=7]'` evaluates the subscript. Without one, -v only reads.
+    if (cmd === 'test' || cmd === '[') return args.filter((a, k) => args[k - 1] === '-v' && a.includes('['));
     return [];
 }
 
@@ -571,13 +593,16 @@ const ARITHMETIC_NAME = /(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*/g;
 // bash reads more text as arithmetic than the `((` forms: the body of the legacy
 // `$[ ... ]` spelling of `$(( ... ))`, the offset and the length of a substring
 // expansion (`${x:HOME=1}`, `${x:0:HOME=1}`), each operand of `let`, and both
-// sides of a number comparison in `[[ ]]`. Each assigns as `(( ))` does.
+// sides of a number comparison in `[[ ]]`, and an array subscript
+// (`${a[HOME=7]}`, `a[HOME=7]=1`). Each assigns as `(( ))` does.
 
 // Every whole name in a piece of arithmetic text, less the ones a `$` expands:
 // bash puts their value in place before the arithmetic runs, so `$HOME` or
-// `${#PATH}` there is read and never assigned.
+// `${#PATH}` there is read and never assigned. `#` and `!` belong to the
+// expansion only after `{`: `$!HOME` is `$!` followed by the name HOME, and
+// `$1HOME` is `$1` followed by it.
 function arithmeticTextNames(text) {
-    return text.replace(/\$\{?[#!]?[A-Za-z_][A-Za-z0-9_]*/g, ' ').match(ARITHMETIC_NAME) ?? [];
+    return text.replace(/\$[0-9]/g, ' ').replace(/\$(?:\{[#!]?)?[A-Za-z_][A-Za-z0-9_]*/g, ' ').match(ARITHMETIC_NAME) ?? [];
 }
 
 // The index of the `close` mark that matches the `open` at `start`, or the
@@ -585,6 +610,7 @@ function arithmeticTextNames(text) {
 function closeDelimiter(text, start, open, close) {
     let depth = 0;
     for (let k = start; k < text.length; k++) {
+        spend();
         if (text[k] === '\\') k++;
         else if (text[k] === open) depth++;
         else if (text[k] === close && --depth === 0) return k;
@@ -607,39 +633,79 @@ function substringArithmetic(text, i) {
     return rest.startsWith(':') && !'-=+?'.includes(rest[1] ?? '-') ? rest.slice(1) : null;
 }
 
+// The `${name[` that opens a subscripted expansion.
+const SUBSCRIPT_EXPANSION = /\$\{[#!]?[A-Za-z_][A-Za-z0-9_]*\[/y;
+
+// A set, because unclosed openers each yield the rest of the line, and a list of
+// them all can exhaust memory, which ends the hook and lets the command run.
 function arithmeticNames(input) {
-    const names = [];
+    const names = new Set();
+    const add = (found) => {
+        for (const name of found) names.add(name);
+    };
     walkExpanded(input, (text, i, inDouble) => {
         if (text[i] === '$' && text[i + 1] === '[') {
             const end = closeDelimiter(text, i + 1, '[', ']');
-            names.push(...arithmeticTextNames(text.slice(i + 2, end)));
+            add(arithmeticTextNames(text.slice(i + 2, end)));
             return undefined;
         }
         if (text[i] === '$' && text[i + 1] === '{') {
+            SUBSCRIPT_EXPANSION.lastIndex = i;
+            if (SUBSCRIPT_EXPANSION.test(text)) {
+                const open = SUBSCRIPT_EXPANSION.lastIndex - 1;
+                add(arithmeticTextNames(text.slice(open + 1, closeDelimiter(text, open, '[', ']'))));
+            }
             const arithmetic = substringArithmetic(text, i);
-            if (arithmetic !== null) names.push(...arithmeticTextNames(arithmetic));
+            if (arithmetic !== null) add(arithmeticTextNames(arithmetic));
+            return undefined;
+        }
+        // `a[HOME=7]=1`, and `[HOME=7]=1` in `a=( ... )`: an assigned subscript.
+        if (text[i] === '[' && !inDouble && /^[A-Za-z0-9_(\s]?$/.test(text[i - 1] ?? '')) {
+            const end = closeDelimiter(text, i, '[', ']');
+            if (/^\+?=/.test(text.slice(end + 1, end + 3))) add(arithmeticTextNames(text.slice(i + 1, end)));
             return undefined;
         }
         if (text[i] !== '(' || text[i + 1] !== '(' || (inDouble && text[i - 1] !== '$')) return undefined;
         const end = closeParen(text, i + 1);
-        names.push(...(text.slice(i + 2, end).match(ARITHMETIC_NAME) ?? []));
+        add(text.slice(i + 2, end).match(ARITHMETIC_NAME) ?? []);
         return end;
     });
-    return names;
+    return [...names];
 }
 
 // The index of the `]]` that closes a `[[` whose text starts at `from`, or the
-// length of `text` when none does. A `]]` in quotes or in a substitution is text.
+// length of `text` when none does. A `]]` in quotes, in a substitution (`$( )`,
+// backticks, `<( )`) or inside `${ }` is text.
 function closeTest(text, from) {
-    let quote = null;
+    const open = []; // the quotes and `${` that are open, innermost last
     for (let k = from; k < text.length; k++) {
+        spend();
         const c = text[k];
-        if (c === '\\' && quote !== "'") k++;
-        else if (quote) {
-            if (c === quote) quote = null;
-        } else if (c === "'" || c === '"') quote = c;
-        else if (c === '$' && text[k + 1] === '(') k = closeParen(text, k + 2) - 1;
-        else if (c === ']' && text[k + 1] === ']' && /[\s)]/.test(text[k - 1]) && /^[\s;&|()<>]?$/.test(text[k + 2] ?? '')) return k;
+        const top = open.at(-1);
+        if (top === "'") {
+            if (c === "'") open.pop();
+        } else if (c === '\\') k++;
+        else if (top === "$'") {
+            if (c === "'") open.pop();
+        } else if (c === '`') {
+            for (k++; k < text.length && text[k] !== '`'; k++) if (text[k] === '\\') k++;
+        } else if (text[k + 1] === '(' && (c === '$' || ((c === '<' || c === '>') && top !== '"'))) {
+            k = closeParen(text, k + 2) - 1;
+        } else if (c === '$' && text[k + 1] === '{') {
+            open.push('{');
+            k++;
+        } else if (c === '$' && text[k + 1] === "'" && top !== '"') {
+            open.push("$'");
+            k++;
+        } else if (c === '"') {
+            if (top === '"') open.pop();
+            else open.push('"');
+        } else if (c === "'" && top !== '"') open.push("'");
+        else if (c === '}' && top === '{') open.pop();
+        else if (
+            top === undefined && c === ']' && text[k + 1] === ']' &&
+            /[\s)]/.test(text[k - 1]) && /^[\s;&|()<>]?$/.test(text[k + 2] ?? '')
+        ) return k;
     }
     return text.length;
 }
@@ -651,16 +717,22 @@ function closeTest(text, from) {
 // Every name in a span with a number comparison is taken, whichever side of
 // `&&` or `||` it is on, which only refuses more.
 function numberTestNames(input) {
-    const names = [];
+    const names = new Set();
     walkExpanded(input.replace(/\\\n/g, ''), (text, i, inDouble) => {
         if (inDouble || !text.startsWith('[[', i) || !/^[\s;&|()]?$/.test(text[i - 1] ?? '') || !/[\s(]/.test(text[i + 2] ?? '')) {
             return undefined;
         }
         const words = tokenize(text.slice(i + 2, closeTest(text, i + 2))).flat();
-        if (words.some((w) => NUMBER_COMPARISONS.has(w))) names.push(...words.flatMap(arithmeticTextNames));
+        // `-v a[HOME=7]` evaluates the subscript, with or without a comparison.
+        const read = words.some((w) => NUMBER_COMPARISONS.has(w))
+            ? words
+            : words.filter((w, k) => words[k - 1] === '-v' && w.includes('[')).map((w) => w.slice(w.indexOf('[')));
+        for (const word of read) {
+            for (const name of arithmeticTextNames(word)) names.add(name);
+        }
         return undefined;
     });
-    return names;
+    return [...names];
 }
 
 const NUMBER_COMPARISONS = new Set(['-eq', '-ne', '-lt', '-le', '-gt', '-ge']);
@@ -767,13 +839,15 @@ function directoryChangeLeaves(cmd, args, cdpath, changed = false) {
 }
 
 // The git subcommands settings.json allows that make, rename and remove no
-// directory entry. Only the subcommand as git's first word counts: a global
-// option ahead of it, or any other subcommand (`git checkout` writes a
+// directory entry. Only the subcommand as git's first word, or behind `-C DIR`
+// pairs, counts: any other global option ahead of it, or any other subcommand (`git checkout` writes a
 // committed symlink into the tree), is read as one that may.
 const TREE_READING_GIT_SUBCOMMANDS = new Set(['status', 'diff', 'log', 'show']);
 
 function treeReader(cmd, args) {
-    return cmd === 'git' && TREE_READING_GIT_SUBCOMMANDS.has(args[0]);
+    let i = 0;
+    while (args[i] === '-C') i += 2;
+    return cmd === 'git' && TREE_READING_GIT_SUBCOMMANDS.has(args[i]);
 }
 
 // The first `-C DIR` among git's global options that may leave the checkout,
@@ -1606,7 +1680,8 @@ function checkSegment(words, state) {
         }
         // `for HOME in planted; do git diff; done` assigns HOME before the body runs.
         if ((w[0] === 'for' || w[0] === 'select') && w.length > 1) {
-            const r = noteAssigned(w[1], `${w[0]} ${w[1]}`, state);
+            const what = `${w[0]} ${w[1]}`;
+            const r = noteAssigned(w[1], what, state) ?? noteIntegerValue(w[1], w.slice(2), what, state);
             if (r) return r;
         }
         if (!w.length) {
@@ -1617,6 +1692,10 @@ function checkSegment(words, state) {
             if (home !== undefined) return blockConfigHome(`${home}=${inlineEnv[home]}`);
             // PATH is exported already, so `PATH=planted:$PATH; git log` reaches the git after it.
             if (Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) state.pathChanged = true;
+            for (const [k, value] of Object.entries(inlineEnv)) {
+                const r = noteIntegerValue(k, [value], `${k}=${value}`, state);
+                if (r) return r;
+            }
             return null;
         }
         // A command word the shell reads as a checked command (`{git,}`,
@@ -1834,6 +1913,10 @@ function checkSegment(words, state) {
             const name = eq === -1 ? a : a.slice(0, eq);
             if (eq !== -1 && CONFIG_HOME_ENV.test(name)) return blockConfigHome(`${cmd} ${a}`);
             if (eq !== -1 && PATH_ENV.test(name)) state.pathChanged = true;
+            if (eq !== -1) {
+                const r = noteIntegerValue(name, [a.slice(eq + 1)], `${cmd} ${a}`, state);
+                if (r) return r;
+            }
             if (unexports && removesSettingsEnv(eq === -1 ? a : a.slice(0, eq))) {
                 const flags = args.filter((o) => o.startsWith('-') || o.startsWith('+'));
                 return blockSettingsEnvRemoval([cmd, ...flags, a].join(' '));
@@ -1843,7 +1926,10 @@ function checkSegment(words, state) {
     // `read HOME`, `printf -v HOME`, `mapfile PATH`, `let HOME=...`: the same
     // assignment as the statement, made by a builtin.
     for (const name of assignedNames(cmd, args)) {
-        const r = noteAssigned(name, `${cmd} ${name}`, state);
+        const what = `${cmd} ${name}`;
+        // `read RANDOM <<< HOME=7`: the value comes from the arguments or the input.
+        const values = [...args, hereString ?? '', heredocBody ?? ''];
+        const r = noteAssigned(name, what, state) ?? noteIntegerValue(name, values, what, state);
         if (r) return r;
     }
     // `unset GIT_CONFIG_COUNT` removes the settings env for every later command,

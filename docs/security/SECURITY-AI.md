@@ -120,7 +120,9 @@ Rules that never bend, whatever the task says:
     in an arithmetic expression (`(( HOME = 1 ))`, the legacy `$[ ... ]`, the
     offset or length of a substring expansion such as `${x:HOME=1}`, or either
     side of `[[ ... -eq ... ]]` and the other number comparisons, where any name
-    in that `[[ ]]` counts, also across `&&`, `||` and parentheses); a command
+    in that `[[ ]]` counts, also across `&&`, `||` and parentheses), in an array
+    subscript (`${a[HOME=1]}`, `a[HOME=1]=x`) or in a value given to one of bash's
+    own integer variables (`RANDOM=HOME=1`); a command
     that gives a variable the integer or reference attribute (`declare -i`,
     `declare -n`, also `typeset` and `local`) and also names any of those
     variables, since `n=HOME=1` or `r=/tmp` then assigns `HOME` with no
