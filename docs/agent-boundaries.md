@@ -14,7 +14,7 @@ Agents open pull requests against `Danathar/openaudible-autoupdate` only
 | ---- | --------- | ------------- |
 | 1 critical | Propose a change in a pull request when the owner asked for it, and run the required commands. | Merge it, change it as part of unrelated work, or edit files that bound agents (`AGENTS.md`, `policies/`, `scripts/check-policies.mjs`, `risk-config.json`, `renovate.json`, `.claude/settings.json`, `.claude/hooks/`, `.github/CODEOWNERS`, `.github/rulesets/`, `.github/workflows/`) at all unless the owner told it to. |
 | 2 high | Open a pull request with the required commands run and reported. | Merge it. The hive's reviewer reads the diff. |
-| 3 medium | Open a pull request; the jobs in `.github/workflows/ci.yml` are the gate. | Skip or loosen a failing check. |
+| 3 medium | Open a pull request; the jobs in `.github/workflows/ci.yml` are the gate. | Skip or loosen a failing check, except narrowing one as `AGENTS.md` allows under "Narrowing a check so a fix can land". |
 | 4 low | Open a pull request; CI is the gate. | Use a docs-only change to hide a change to a command users run. |
 
 Tier is by what the change can break, and the highest tier any touched path
