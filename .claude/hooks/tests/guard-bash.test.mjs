@@ -157,6 +157,8 @@ const allowed = [
     'cd "$CLAUDE_PROJECT_DIR"; x=$(git status)',
     'cd tests && echo "$(git log -1)"',
     'cd ./tests; x=$(git log -1)',
+    // `command -v` only looks a program up, so it changes nothing
+    'command -v cp; cd tests; x=$(git log -1)',
     'cd /tmp; x=$(ls)',
     // a cd, pushd, plain git read or NAME=value before the substitution makes no folder it could follow
     'cd tests; x=$(cd unit && git log -1)',
@@ -803,6 +805,8 @@ const blocked = [
     ['time -p cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['while true; do cd /tmp; x=$(git diff -- x .env); done', 'may move the shell out of this checkout'],
     ['command builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a -v after the command word is that program's own, so `command` is no lookup there
+    ['command cp -v a tests; cd tests; x=$(git log -1)', 'may move the shell out of this checkout'],
     // the body's text may also sit earlier in the line, outside any substitution
     ['echo \'$(git diff -- x .env)\'; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['echo \'`git diff -- x .env`\'; cd /tmp; x=`git diff -- x .env`', 'may move the shell out of this checkout'],

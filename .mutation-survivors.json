@@ -245,6 +245,13 @@
             "original": "payload?.cwd",
             "replacement": "payload.cwd",
             "reason": "Equivalent: sessionState() is called only from main(), after main() has exited 0 for a payload with no string command, so a null or non-object payload never reaches it and payload is always an object there."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "EqualityOperator",
+            "original": "k < text.length",
+            "replacement": "k <= text.length",
+            "reason": "Equivalent in each character scan that uses it (closeDelimiter(), closeTest() and its backtick scan): the extra step reads text[text.length], which is undefined, so it matches no mark and the scan ends with the same result. Its only trace is one more time-budget check."
         }
     ]
 }

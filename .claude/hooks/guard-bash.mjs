@@ -598,13 +598,18 @@ const ARITHMETIC_NAME = /(?<![A-Za-z0-9_])[A-Za-z_][A-Za-z0-9_]*/g;
 // sides of a number comparison in `[[ ]]`, and an array subscript
 // (`${a[HOME=7]}`, `a[HOME=7]=1`). Each assigns as `(( ))` does.
 
+// Every whole name in `text`.
+function wholeNames(text) {
+    return Array.from(text.matchAll(ARITHMETIC_NAME), (m) => m[0]);
+}
+
 // Every whole name in a piece of arithmetic text, less the ones a `$` expands:
 // bash puts their value in place before the arithmetic runs, so `$HOME` or
 // `${#PATH}` there is read and never assigned. `#` and `!` belong to the
 // expansion only after `{`: `$!HOME` is `$!` followed by the name HOME, and
 // `$1HOME` is `$1` followed by it.
 function arithmeticTextNames(text) {
-    return text.replace(/\$[0-9]/g, ' ').replace(/\$(?:\{[#!]?)?[A-Za-z_][A-Za-z0-9_]*/g, ' ').match(ARITHMETIC_NAME) ?? [];
+    return wholeNames(text.replace(/\$[0-9]|\$(?:\{[#!]?)?[A-Za-z_][A-Za-z0-9_]*/g, ' '));
 }
 
 // The index of the `close` mark that matches the `open` at `start`, or the
@@ -656,7 +661,8 @@ function arithmeticNames(input) {
             SUBSCRIPT_EXPANSION.lastIndex = i;
             if (SUBSCRIPT_EXPANSION.test(text)) {
                 const open = SUBSCRIPT_EXPANSION.lastIndex - 1;
-                add(arithmeticTextNames(text.slice(open + 1, closeDelimiter(text, open, '[', ']'))));
+                // The `[` stays in the text read: it is no part of a name.
+                add(arithmeticTextNames(text.slice(open, closeDelimiter(text, open, '[', ']'))));
             }
             const arithmetic = substringArithmetic(text, i);
             if (arithmetic !== null) add(arithmeticTextNames(arithmetic));
@@ -670,7 +676,7 @@ function arithmeticNames(input) {
         }
         if (text[i] !== '(' || text[i + 1] !== '(' || (inDouble && text[i - 1] !== '$')) return undefined;
         const end = closeParen(text, i + 1);
-        add(text.slice(i + 2, end).match(ARITHMETIC_NAME) ?? []);
+        add(wholeNames(text.slice(i + 2, end)));
         return end;
     });
     return [...names];
@@ -1855,17 +1861,7 @@ function checkSegment(words, state) {
         }
         // Look through the wrapper to the command it runs: skip its own options
         // (and their values), NAME=value words, and operands such as timeout's duration.
-        let idx = wrapperTarget(w);
-        // The shared reader takes any -v among the words as `command -v`, a lookup
-        // that runs nothing. Only an option of `command` itself is that:
-        // `command -p printf -v HOME 1` runs printf, whose -v is its own.
-        if (idx === -1 && cmd === 'command') {
-            let k = 1;
-            while (k < w.length && w[k].startsWith('-') && w[k] !== '--') k++;
-            const lookup = w.slice(1, k).some((a) => /^-[a-zA-Z]*[vV]/.test(a));
-            if (w[k] === '--') k++;
-            if (!lookup && k < w.length) idx = k;
-        }
+        const idx = targetIndex(cmd, w);
         for (const x of w.slice(1, idx === -1 ? w.length : idx)) {
             if (isAssignment(x)) {
                 const eq = x.indexOf('=');
@@ -2257,6 +2253,20 @@ function changesBefore(prefix) {
     });
 }
 
+// wrapperTarget() for the wrapper `cmd`. The shared reader takes any -v among
+// the words as `command -v`, a lookup that runs nothing. Only an option of
+// `command` itself is that: `command -p printf -v HOME 1` runs printf, whose -v
+// is its own.
+function targetIndex(cmd, w) {
+    const idx = wrapperTarget(w);
+    if (idx !== -1 || cmd !== 'command') return idx;
+    let k = 1;
+    while (k < w.length && w[k].startsWith('-') && w[k] !== '--') k++;
+    const lookup = w.slice(1, k).some((a) => /^-[a-zA-Z]*[vV]/.test(a));
+    if (w[k] === '--') k++;
+    return !lookup && k < w.length ? k : -1;
+}
+
 // The words of the command a segment runs, read as checkSegment() reads them:
 // leading NAME=value words and shell keywords (`if`, `then`, `do`, `while`, `{`,
 // `!`, ...) are stepped over, and so are the wrappers (`time`, `builtin`,
@@ -2271,8 +2281,9 @@ function commandWords(words) {
             w.shift();
         }
         if (!w.length || !WRAPPERS.has(basename(w[0]))) return w;
-        w = expandWrapperOptions(basename(w[0]), w);
-        const idx = wrapperTarget(w);
+        const cmd = basename(w[0]);
+        w = expandWrapperOptions(cmd, w);
+        const idx = targetIndex(cmd, w);
         if (idx === -1) return [];
         w = w.slice(idx);
     }
