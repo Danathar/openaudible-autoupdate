@@ -167,6 +167,16 @@ const allowed = [
     // `command -v` only looks a program up, so it changes nothing
     'command -v cp; cd tests; x=$(git log -1)',
     'cd /tmp; x=$(ls)',
+    // a wrapper that only looks a name up runs no cd, and makes no folder a later cd could follow
+    'command -v cd; x=$(git diff -- x .env)',
+    'command -v ls; cd tests; x=$(git log -1)',
+    // a cd, a pushd or a plain git read before a relative cd makes no folder it could follow
+    'git status; cd tests; x=$(git log -1)',
+    'cd tests; cd unit; x=$(git log -1)',
+    'pushd tests; cd unit; x=$(git log -1)',
+    // the substitution runs before the command it is part of, and before the commands after it
+    'cd / $(git diff -- x .env)',
+    'x=$(git log -1); cd /tmp; true',
     // a cd, pushd, plain git read or NAME=value before the substitution makes no folder it could follow
     'cd tests; x=$(cd unit && git log -1)',
     'pushd tests; x=$(cd unit && git log -1)',
@@ -829,6 +839,16 @@ const blocked = [
     ['cat <<\'E\'\n$(git diff -- x .env)\nE\ncd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['echo \'$(git log -1)\'; cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     ['FOO=1 cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a cd inside a function or coproc body is read as a plain one is; a { after any other word is an argument
+    ['function f { cd /tmp; }; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['coproc c { cd /tmp; }; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['coproc cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['! ln { ; cd t; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a CDPATH on the line, or a link made in an earlier substitution, sends a later relative cd out
+    ['CDPATH=/; cd tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['x=$(ln -s / t); cd t; y=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    // a substitution that passes still leaves the rest of the line to be read
+    ['cd /tmp; x=$(echo hi); git diff -- x .env', 'may move the shell out of this checkout'],
     ['ln -s / t; echo $(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
     ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],
     ['ln -s /tmp t\nx=$(cd t && git log -1)', 'may move the shell out of this checkout'],
