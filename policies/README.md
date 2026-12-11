@@ -8,7 +8,7 @@ runs it on every pull request and push to `main`. Tests are in
 (`node --test scripts/tests/check-policies.test.mjs`).
 
 Changing a policy is a Tier 1 change in [docs/risk-tiers.md](../docs/risk-tiers.md)
-and needs the owner. Why these policies exist, and what the script itself does
+and needs CI plus the hive's reviewer. Why these policies exist, and what the script itself does
 and does not defend against, is in
 [docs/security/SECURITY-AI.md](../docs/security/SECURITY-AI.md).
 
@@ -99,7 +99,7 @@ comment lines ignored.
 If the script is rewritten so the comparison is spelled differently, update
 `checksumPattern` in the same pull request (Tier 1). The check proves the
 guard is present and ordered; it does not prove the guard is correct. The
-tests in `tests/unit` and the owner's review do that.
+tests in `tests/unit` and the reviewer's reading do that.
 
 ## Threat model
 
@@ -110,9 +110,9 @@ refactor that moves the install above the checksum or adds `--nogpgcheck`. It
 is not a shell or YAML parser and does not defend against deliberately
 obfuscated commands (variables built at runtime, `eval`, generated scripts,
 aliases, an option assembled in a variable). The hard boundaries are the
-repository-scoped `GITHUB_TOKEN`, the required status checks and the owner's
-merge. CODEOWNERS only requests the owner's review; the ruleset does not
-require it.
+repository-scoped `GITHUB_TOKEN`, the required status checks and the hive's
+review before merge. CODEOWNERS only requests the owner's review; the ruleset
+does not require it.
 
 ## Risk tiers
 
