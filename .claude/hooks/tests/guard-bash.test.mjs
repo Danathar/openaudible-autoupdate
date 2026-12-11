@@ -820,6 +820,7 @@ const blocked = [
     ['command builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     // a -v after the command word is that program's own, so `command` is no lookup there
     ['command cp -v a tests; cd tests; x=$(git log -1)', 'may move the shell out of this checkout'],
+    ['xargs -a list -I{s} {s}; cd tests; x=$(git log -1)', 'may move the shell out of this checkout'],
     // the body's text may also sit earlier in the line, outside any substitution
     ['echo \'$(git diff -- x .env)\'; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['echo \'`git diff -- x .env`\'; cd /tmp; x=`git diff -- x .env`', 'may move the shell out of this checkout'],
@@ -1327,6 +1328,10 @@ const blocked = [
     ["printf '%s\\n' +n -c id | xargs bash -n", 'xargs bash'],
     ["echo --import=data:text/javascript,0 | xargs -n9 node --test", 'xargs node'],
     ['find . -name x | xargs -I{} timeout 5 git diff {}', 'xargs git'],
+    // a `{NAME}` word behind xargs is the program it runs, not a descriptor variable
+    ["find . -name '*.sh' | xargs -I{script} {script} --help", 'would execute'],
+    ['echo git | xargs -I{c} {c} push --force origin main', 'would execute'],
+    ['echo git | xargs -I{c} timeout 5 {c} push --force origin main', 'would execute'],
     // --- each spelling of a gh api body or graphql input file on its own ---
     ['gh api repos/other/x/issues --field=title=x', 'implicit POST'],
     ['gh api repos/other/x/issues -ftitle=x', 'implicit POST'],

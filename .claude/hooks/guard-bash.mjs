@@ -747,7 +747,9 @@ const DESCRIPTOR_WORD = /^\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\}$/;
 // only `NAME=value` as an assignment, so the subscripted form is matched here.
 const ELEMENT_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*\[[^\]]*\])\+?=/;
 
-// A leading word that runs nothing, as a NAME=value word runs nothing.
+// A leading word that runs nothing, as a NAME=value word runs nothing. Behind
+// xargs it is a program instead (`xargs -I{c} {c} push`): xargs starts it with no
+// shell in between, so it is not stepped over there.
 const steppedOver = (word) => ELEMENT_ASSIGNMENT.test(word) || DESCRIPTOR_WORD.test(word);
 
 // The variable named by each descriptor redirection in the command line.
@@ -1726,7 +1728,7 @@ function checkSegment(words, state) {
     // run time, so no argument check below sees the real command line.
     let xargsFed = false;
     for (;;) {
-        while (w.length && (isAssignment(w[0]) || steppedOver(w[0]) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
+        while (w.length && (isAssignment(w[0]) || (!xargsFed && steppedOver(w[0])) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
             if (isAssignment(w[0])) {
                 const eq = w[0].indexOf('=');
                 inlineEnv[w[0].slice(0, eq)] = w[0].slice(eq + 1);
@@ -2290,8 +2292,9 @@ function targetIndex(cmd, w) {
 // Empty when the segment runs no command, or the wrapper only looks one up.
 function commandWords(words) {
     let w = words.slice();
+    let xargsFed = false;
     for (;;) {
-        while (w.length && (isAssignment(w[0]) || steppedOver(w[0]) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
+        while (w.length && (isAssignment(w[0]) || (!xargsFed && steppedOver(w[0])) || KEYWORDS.has(w[0]) || w[0] === 'function' || w[0] === 'coproc')) {
             // `function NAME { CMD; }` and `coproc NAME { CMD; }`: the body follows the name.
             if (w[0] === 'function' || (w[0] === 'coproc' && w[2] === '{')) w.shift();
             w.shift();
@@ -2301,6 +2304,7 @@ function commandWords(words) {
         w = expandWrapperOptions(cmd, w);
         const idx = targetIndex(cmd, w);
         if (idx === -1) return [];
+        if (cmd === 'xargs') xargsFed = true;
         w = w.slice(idx);
     }
 }
