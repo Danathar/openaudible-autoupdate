@@ -2,7 +2,7 @@
 
 How to classify a change to this repository, and what each tier requires before
 it merges. Reviewers and agents use it. [Agent boundaries](agent-boundaries.md)
-maps the tiers to what an agent may change without the owner.
+maps the tiers to what an agent may change on its own.
 
 The tier is set by **what the change can break**, not by diff size. This
 repository is one Bash script that runs `sudo dnf install` unattended on a
@@ -20,15 +20,23 @@ directory level.
 
 | Tier | Name | Covers | Required commands | Review |
 | ---- | ---- | ------ | ----------------- | ------ |
-| 1 | critical | `.github/workflows/**`, `.github/CODEOWNERS`, `.github/rulesets/**`, `.claude/settings.json`, `.claude/hooks/**`, `policies/**`, `scripts/check-policies.mjs`, `risk-config.json`, `renovate.json`, `LICENSE`, `AGENTS.md` | `shellcheck openaudible-autoupdate.sh`, `bats tests/unit`, `tests/e2e/run.sh`, `node scripts/check-policies.mjs`, `node --test scripts/tests/*.test.mjs` | `owner` |
-| 2 | high | `openaudible-autoupdate.sh`, `systemd/**`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/**`, `.github/prompts/**`, `.claude/skills/**`, `.claude/memory/**`, `docs/risk-tiers.md`, `docs/agent-boundaries.md`, `docs/security/**` | `shellcheck openaudible-autoupdate.sh`, `bats tests/unit`, `node scripts/check-policies.mjs` | `owner` |
+| 1 | critical | `.github/workflows/**`, `.github/CODEOWNERS`, `.github/rulesets/**`, `.claude/settings.json`, `.claude/hooks/**`, `policies/**`, `scripts/check-policies.mjs`, `risk-config.json`, `renovate.json`, `LICENSE`, `AGENTS.md` | `shellcheck openaudible-autoupdate.sh`, `bats tests/unit`, `tests/e2e/run.sh`, `node scripts/check-policies.mjs`, `node --test scripts/tests/*.test.mjs` | `hive` |
+| 2 | high | `openaudible-autoupdate.sh`, `systemd/**`, `CLAUDE.md`, `.github/copilot-instructions.md`, `.cursor/rules/**`, `.github/prompts/**`, `.claude/skills/**`, `.claude/memory/**`, `docs/risk-tiers.md`, `docs/agent-boundaries.md`, `docs/security/**` | `shellcheck openaudible-autoupdate.sh`, `bats tests/unit`, `node scripts/check-policies.mjs` | `hive` |
 | 3 | medium | `tests/**`, `scripts/**`, `.shellcheckrc`, `.coverage-thresholds.json` | `bats tests/unit`, `node --test scripts/tests/*.test.mjs` | `ci` |
 | 4 | low | `docs/**`, `*.md`, `.editorconfig`, `.gitignore` | none | `ci` |
 
-Review values: `owner` means the repository owner (Danathar) reads the diff and
-merges it, and a green CI run alone is not enough. `ci` means the required CI
-checks must pass: the four jobs in `.github/workflows/ci.yml` (`Lint (shellcheck)`, `Unit tests (ubuntu bash)`, `Unit tests (fedora container)`, `E2E (fedora container)`), `Coverage gate` and `policy-check`, and an agent may
+Review values: `hive` means CI plus the hive's reviewer: the required CI
+checks must pass and the hive's reviewer reads the diff against the tier's
+required commands and evidence before the hive merges it, so a green CI run
+alone is not enough. `ci` means the required CI checks must pass: the four jobs in `.github/workflows/ci.yml` (`Lint (shellcheck)`, `Unit tests (ubuntu bash)`, `Unit tests (fedora container)`, `E2E (fedora container)`), `Coverage gate` and `policy-check`, and an agent may
 open and, under the Hive merge strategy, queue the pull request.
+
+The repository owner (Danathar) still reads and merges exactly these, whatever
+their tier: a change that adds a permission, token scope or secret;
+`.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads, moves or uses
+a signing key; and `LICENSE*`.
+
+Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on CI and the hive's review.
 
 ## The install path is Tier 1
 
@@ -57,9 +65,9 @@ install path".
 The rest of the script (logging, notifications, the "not installed" early
 exit) and `systemd/**` (what runs the script and when) are Tier 2. Path
 matching is whole-file, so this split is a reviewer rule, not something the
-checker or CODEOWNERS can see. The owner is asked to review every change to
-the script regardless (CODEOWNERS requests the review; the ruleset does not
-make it a blocking requirement).
+checker or CODEOWNERS can see. The hive's reviewer reads every change to the
+script regardless of which part it touches. CODEOWNERS also requests a review
+from `@Danathar`, but the ruleset does not make it a blocking requirement.
 
 ## How to apply it
 
@@ -91,15 +99,16 @@ path table assigns to each path. It does not apply the install-path rule.
   are meant to stop an agent from running the updater for real or pushing to
   the wrong repository.
 - **`policies/**`, `scripts/check-policies.mjs`, `risk-config.json`, `AGENTS.md`.**
-  The rules that bound agents and the checker that enforces them. They are
-  changed by the owner, never by the agent they constrain.
+  The rules that bound agents and the checker that enforces them. A change to
+  them merges only after the hive's reviewer has read it, never on the word of
+  the agent they constrain.
 - **`renovate.json`.** Decides which dependency updates Renovate proposes and
-  which of them wait for the owner. Its rule for `.github/workflows/**` keeps
-  Tier 1 workflow updates behind owner approval on the Dependency Dashboard,
+  which of them wait for approval on the Dependency Dashboard. Its rule for
+  `.github/workflows/**` keeps Tier 1 workflow updates behind that approval,
   because the merge lane merges any green PR. Loosening it lets workflow
   changes reach `main` unreviewed.
 - **`LICENSE`.** GPL-3.0-only text; changing it changes what users may do with
-  the script.
+  the script. It is one of the paths the owner still merges.
 - **`openaudible-autoupdate.sh`, `systemd/**`.** The code that runs as the user
   on a timer and calls `sudo dnf install`. See the install path above.
 - **Agent direction files** (`CLAUDE.md`, `.github/copilot-instructions.md`,
