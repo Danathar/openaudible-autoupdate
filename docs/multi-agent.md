@@ -153,13 +153,14 @@ No agent merges its own pull request unless the owner has set that up.
   copies it gets, so a bad merge is a bad update. That is the reason for the
   serial lane and for the runbook's
   [bad update](ai-ops-runbook.md#a-bad-update-reached-users) section.
-- **An agent's permission boundary needs the owner.** Changes to
-  `.claude/settings.json`, `.claude/hooks/**`, `policies/` or
-  `.github/CODEOWNERS` are read and merged by the owner, whoever wrote them. An
-  agent must not widen its own boundary
+- **An agent's permission boundary needs a reviewer.** Changes to
+  `.claude/settings.json`, `.claude/hooks/**` or `policies/` are read by the
+  hive's reviewer before they merge, whoever wrote them; `.github/CODEOWNERS`
+  is still read and merged by the owner. An agent must not widen its own
+  boundary
   ([`agent-boundaries.md`](agent-boundaries.md),
   [`security/SECURITY-AI.md`](security/SECURITY-AI.md)).
-- **Risk tiers set how hard the owner looks.** See
+- **Risk tiers set how hard the reviewer looks.** See
   [`risk-tiers.md`](risk-tiers.md).
 
 ## If you are an agent
@@ -170,4 +171,5 @@ No agent merges its own pull request unless the owner has set that up.
 4. Never run `openaudible-autoupdate.sh` for real; stub the commands.
 5. Run the checks for the files you changed; say in the PR which you ran and
    which you did not.
-6. Leave the merge to the lane and the owner.
+6. Leave the merge to the lane (the owner merges only the short list in
+   [`risk-tiers.md`](risk-tiers.md)).
