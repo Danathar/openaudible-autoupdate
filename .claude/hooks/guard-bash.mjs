@@ -561,7 +561,7 @@ function noteIntegerValue(name, values, what, state) {
 // is never a name worth reading, so every non-option word is looked at);
 // `printf -v NAME`, `wait -p NAME`, `getopts OPTS NAME` and `let NAME=expr` name it
 // in their own way.
-function assignedNames(cmd, args) {
+export function assignedNames(cmd, args) {
     if (cmd === 'read' || cmd === 'mapfile' || cmd === 'readarray' || cmd === 'getopts') {
         return args.filter((a) => !a.startsWith('-'));
     }

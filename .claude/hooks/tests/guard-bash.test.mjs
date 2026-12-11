@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkCommand } from '../guard-bash.mjs';
+import { assignedNames, checkCommand } from '../guard-bash.mjs';
 import { closeParen, startBudget } from '../shell-reader.mjs';
 
 const HOOK = fileURLToPath(new URL('../guard-bash.mjs', import.meta.url));
@@ -2181,4 +2181,12 @@ test('an array assignment list gets the shared reader\'s reading, split at its p
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);
     }
+});
+
+// The hook cannot see a wait name that is never a guarded variable, so the
+// names wait -p takes are pinned on the reader itself.
+test('wait: only -p takes a name, and a missing one reads as empty', () => {
+    assert.deepEqual(assignedNames('wait', ['-n', '-f']), []);
+    assert.deepEqual(assignedNames('wait', ['-fnp', 'job']), ['job']);
+    assert.deepEqual(assignedNames('wait', ['-p']), ['']);
 });
