@@ -705,7 +705,7 @@ test('cli: exits 1 with violations and 0 when clean; --classify prints tiers', (
             { encoding: 'utf8' },
         );
         assert.equal(r3.status, 0);
-        assert.match(r3.stdout, /LICENSE: tier 1 \(critical\), review: owner/);
+        assert.match(r3.stdout, /LICENSE: tier 1 \(critical\), review: hive/);
         assert.match(r3.stdout, /docs\/a\.md: tier 4 \(low\)/);
         assert.match(r3.stdout, /\.\/docs\/b\.md: tier 4 \(low\)/);
     } finally {

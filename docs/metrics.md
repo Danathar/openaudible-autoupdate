@@ -41,7 +41,7 @@ Author classes, from the `author` object `gh` prints:
 
 The split exists because the rate means different things per class: the owner
 merges their own PRs, while Hive PRs are written by an agent and reviewed by
-the owner (see [review-rubric.md](review-rubric.md)). A PR that an agent opens
+the hive's reviewer (see [review-rubric.md](review-rubric.md)). A PR that an agent opens
 with the owner's own credentials (a local agent session using the owner's
 `gh` login) is attributed by GitHub to the owner and lands in the owner row;
 the script cannot tell it apart from a hand-written one.
@@ -84,7 +84,7 @@ days. It has read-only permissions and commits nothing. Runs are listed at
   decided PR was merged rather than closed. It only becomes informative for a
   class whose PRs are decided by someone other than their author: watch the
   Hive app row. A Hive PR that is closed unmerged is the useful event.
-- **Time to merge** measures how long the owner took to review, plus CI time.
+- **Time to merge** measures how long review took, plus CI time.
   Short medians mean small PRs and fast review, not low rigor. Read the p90
   for the slow tail, and read neither without the sample size in the JSON
   (`timeToMergeHours.samples`).

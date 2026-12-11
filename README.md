@@ -186,7 +186,7 @@ enforces the coverage floor.
 
 Maintenance is assisted by [Hivecommons Hive](https://github.com/hivecommons/hive), which runs a fleet of AI agents against this repo at ACMM level 6 (Autonomous). The repository is maintained by [@Danathar](https://github.com/Danathar).
 
-**What L6 permits here:** agents file issues and open pull requests, and agent pull requests merge once their required checks pass unless they carry `hold`. Changes to workflows, policies, the install path and similar Tier 1 and Tier 2 paths need the owner to read and merge them; docs and tests need only passing CI. Main is protected by a ruleset. The reviewer agent comments with file and line references but never approves, merges or closes anything.
+**What L6 permits here:** agents file issues and open pull requests, and agent pull requests merge once their required checks pass unless they carry `hold`. Changes to workflows, policies, the install path and similar Tier 1 and Tier 2 paths need the hive's reviewer to read them as well as passing CI; docs and tests need only passing CI. The owner still reads and merges a new permission, token scope or secret, `.github/rulesets/**`, `.github/CODEOWNERS`, signing-key use and `LICENSE*`. Main is protected by a ruleset. The reviewer agent comments with file and line references but never approves, merges or closes anything.
 
 See [`docs/branch-protection.md`](docs/branch-protection.md) for the required checks, [`docs/risk-tiers.md`](docs/risk-tiers.md) for which changes need a human, [`docs/multi-agent.md`](docs/multi-agent.md) for how agents share the repo and [`docs/agent-boundaries.md`](docs/agent-boundaries.md) for what an agent may change without the owner.
 
