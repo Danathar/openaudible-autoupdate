@@ -70,6 +70,8 @@ const allowed = [
     // a [[ ]] that only reads HOME, and one that compares no numbers
     '[[ -d $HOME && 1 -eq 1 ]] && git log -1',
     '[[ ( -n HOME ) ]] && git log -1',
+    // a number comparison ends at its ]], so a name after it is only an argument
+    '[[ 1 -eq 1 ]] && echo HOME; git log -1',
     // read-only git behind -C does not count as a change before the next one
     'git -C tests status && git -C tests log -1',
     'git -C . -C tests diff; cd tests && git log -1',
