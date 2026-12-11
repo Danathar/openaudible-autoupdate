@@ -56,7 +56,7 @@
 //     reads its global config from, which the settings env does not replace.
 //   - those same names (and GIT_CONFIG_*) assigned by a builtin other than a
 //     plain statement: `read`, `mapfile`/`readarray`, `getopts`, `printf -v`,
-//     `let` and a `for`/`select` loop variable; and any of them named in an
+//     `wait -p` (which unsets the name first), `let` and a `for`/`select` loop variable; and any of them named in an
 //     arithmetic command or expansion (`(( PATH = 1 ))`, `: $(( HOME = 1 ))`),
 //     which assigns with no NAME=value word.
 //   - git run after PATH was changed (an inline `PATH=dir:$PATH git`, `env
@@ -78,7 +78,9 @@
 //     disk read could not see yet.
 //   - git -C DIR (each one, chained) and env -C / --chdir DIR before git, read
 //     the same way: `git -C /tmp diff -- x .env` is refused, `git -C .` and
-//     `git -C tests` run. git -C into a sibling worktree (`git -C ../wt`) is
+//     `git -C tests` run. After any earlier command in the same call that is no
+//     cd, pushd, popd or git status, diff, log or show, a relative `git -C` is
+//     refused (`echo hi; git -C . log`); run that git as a call of its own. git -C into a sibling worktree (`git -C ../wt`) is
 //     refused too; run git from that worktree instead.
 //     So are `unshare -w|--wd|-R|--root DIR`, `nsenter` (whose --wd and
 //     namespace options move git) and `find -execdir|-okdir` before git, which
@@ -557,7 +559,8 @@ function noteIntegerValue(name, values, what, state) {
 // The words a builtin takes as the names it assigns. `read`, `mapfile` and
 // `readarray` take their names as operands (an option's value, such as `-n 3`,
 // is never a name worth reading, so every non-option word is looked at);
-// `printf -v NAME`, `getopts OPTS NAME` and `let NAME=expr` name it in their own way.
+// `printf -v NAME`, `wait -p NAME`, `getopts OPTS NAME` and `let NAME=expr` name it
+// in their own way.
 function assignedNames(cmd, args) {
     if (cmd === 'read' || cmd === 'mapfile' || cmd === 'readarray' || cmd === 'getopts') {
         return args.filter((a) => !a.startsWith('-'));
@@ -568,6 +571,16 @@ function assignedNames(cmd, args) {
             if (args[k] === '--') break;
             if (args[k] === '-v') names.push(args[++k] ?? '');
             else if (args[k].startsWith('-v')) names.push(args[k].slice(2));
+        }
+        return names;
+    }
+    // `wait -p NAME` unsets NAME, then stores a job's id in it when there is one.
+    // -p may end a cluster (`-fnp NAME`) or hold the name itself (`-pNAME`).
+    if (cmd === 'wait') {
+        const names = [];
+        for (let k = 0; k < args.length && args[k].startsWith('-') && args[k] !== '--'; k++) {
+            const p = args[k].indexOf('p');
+            if (p !== -1) names.push(args[k].slice(p + 1) || (args[++k] ?? ''));
         }
         return names;
     }
@@ -2069,7 +2082,10 @@ function checkSegment(words, state) {
                     'operands, then git ran outside any repository, fell back to --no-index on its own and printed ' +
                     'both files; in another repository git reads that repository\'s config. It is the same move as ' +
                     '`cd /some/dir && git ...`. `git -C .` and `git -C` into a literal relative path inside the ' +
-                    'checkout (`git -C tests`) are not refused; otherwise run git from the checkout and name the paths.'
+                    'checkout (`git -C tests`) are refused only after an earlier command in the same call other than ' +
+                    '`cd`, `pushd`, `popd` or `git status`, `diff`, `log` or `show`, which may have replaced the folder ' +
+                    'with a link: run that git command as a call of its own. Otherwise run git from the checkout and ' +
+                    'name the paths.'
             );
         }
         if (state.envMoved !== undefined) {

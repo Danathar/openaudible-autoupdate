@@ -115,7 +115,7 @@ Rules that never bend, whatever the task says:
     `XDG_CONFIG_HOME` set in front of git, as a statement of its own, or with
     `export`, `declare`, `typeset`, `local` or `readonly`; a `GIT_CONFIG_*`
     variable overwritten by a statement of its own; any of those names assigned
-    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let` (in any
+    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `wait -p`, `let` (in any
     operand, so `let n=1 m=HOME=1` counts) or a `for` or `select` loop, or named
     in an arithmetic expression (`(( HOME = 1 ))`, the legacy `$[ ... ]`, the
     offset or length of a substring expansion such as `${x:HOME=1}`, or either
@@ -142,10 +142,12 @@ Rules that never bend, whatever the task says:
     namespace options move it; git behind `systemd-run`, `flatpak-spawn` or
     `bwrap`, whatever their arguments; and any git while the session's working directory, kept from an
     earlier call, is outside the checkout. `cd tests && git log` and
-    `git -C tests log` are not refused, unless an earlier command in the same
-    call (`mv`, `cp`, `ln -s`, `git checkout`) may have replaced `tests` with a
-    link out of the checkout; a relative `git -C DIR` is then refused like a
-    relative `cd`. From outside the checkout, run
+    `git -C tests log` are not refused on their own. After any earlier command
+    in the same call other than `cd`, `pushd`, `popd` or `git status`, `diff`,
+    `log` or `show` (`echo hi; git -C . log` counts), a relative `git -C DIR`
+    is refused like a relative `cd`, since that command may have replaced the
+    folder with a link out of the checkout: run the git command as a call of
+    its own. From outside the checkout, run
     `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first.
   - The same commands written less directly. Later lines, the commands after
     `&&` or `;` and the bodies of compound commands (`if`, `for`, `!`) are

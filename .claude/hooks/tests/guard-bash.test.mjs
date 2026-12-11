@@ -121,6 +121,11 @@ const allowed = [
     'read -r -p HOME_PROMPT answer < README.md; git log -1',
     'mapfile -t lines < README.md; git log -1',
     'printf -v out %s x; git log -1',
+    'wait -n -p job; git log -1',
+    // not names wait -p takes: no -p, or a word after the options end
+    'wait -n HOME; git log -1',
+    'wait -- -p HOME; git log -1',
+    'wait 1 -p HOME; git log -1',
     'for f in a b; do git log -1 -- README.md; done',
     'let n=1; git log -1',
     'MYPATH=x git log -1',
@@ -648,6 +653,12 @@ const blocked = [
     ['read XDG_CONFIG_HOME <<< planted; git log -p', 'global config'],
     ['printf -v HOME %s planted; git diff HEAD~1 HEAD', 'global config'],
     ['printf -vHOME %s planted; git diff HEAD~1 HEAD', 'global config'],
+    // wait -p unsets its name: alone, ending a cluster, or holding the name itself
+    ['wait -p PATH; git log -1', 'changes PATH before git'],
+    ['wait -n -p HOME; git log -p', 'global config'],
+    ['wait -fnp PATH; git log -1', 'changes PATH before git'],
+    ['wait -pHOME; git log -p', 'global config'],
+    ['wait -p GIT_CONFIG_COUNT; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for HOME in planted; do git diff HEAD~1 HEAD; done', 'global config'],
     ['select HOME in planted; do git log -p; done', 'global config'],
     ['while read HOME; do git log -p; done < list', 'global config'],
@@ -1423,6 +1434,8 @@ const blocked = [
     ['env -C -iu git push --force origin main', 'force'],
     // git -C starts git outside the checkout, as cd and env -C do
     ['git -C /tmp diff -- x .env', 'starts git outside this checkout'],
+    // an earlier command may have swapped the folder for a link, even `.`
+    ['echo hi; git -C . log -1', 'run that git command as a call of its own'],
     ['git -C .. log -1', '`git -C ..` starts git outside this checkout'],
     ['git -C ../wt push origin main', '`git -C ../wt` starts git outside this checkout'],
     ['git -C ~ log -1', '`git -C ~` starts git outside this checkout'],
@@ -1818,7 +1831,9 @@ test('the git -C refusal says why, and what still works', () => {
         'fell back to --no-index on its own',
         "git reads that repository's config",
         'the same move as `cd /some/dir && git ...`',
-        '`git -C .` and `git -C` into a literal relative path inside the checkout (`git -C tests`) are not refused',
+        '`git -C .` and `git -C` into a literal relative path inside the checkout (`git -C tests`) are refused only after an earlier command',
+        '`cd`, `pushd`, `popd` or `git status`, `diff`, `log` or `show`',
+        'run that git command as a call of its own',
     ]) {
         assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
     }
