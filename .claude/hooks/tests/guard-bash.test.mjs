@@ -15,7 +15,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeParen } from '../shell-reader.mjs';
+import { checkCommand } from '../guard-bash.mjs';
+import { closeParen, startBudget } from '../shell-reader.mjs';
 
 const HOOK = fileURLToPath(new URL('../guard-bash.mjs', import.meta.url));
 
@@ -81,6 +82,33 @@ const allowed = [
     'exec {fd}>/dev/null; exec {fd}>&-; git status',
     "echo '{HOME}>x' \"{PATH}<y\"; git log -1",
     '[[ -v a[0] && -v HOME ]] && git log -1',
+    // a prompt, or a longer variable name, that only looks like a subscript or an integer variable
+    "read -r -p 'value of x[HOME]: ' answer; git log -1",
+    'MYRANDOM=HOME=7; git log -1',
+    'RANDOMIZE=HOME=7; git log -1',
+    // only test and [ evaluate a -v operand, and only one with a subscript
+    "grep -F -v 'a[HOME]' README.md; git log -1",
+    "test -n 'a[HOME]' && git log -1",
+    'test -v HOME && git log -1',
+    // names that a `$` expands inside arithmetic are only read
+    'echo $[${#PATH}+${HOME}]; git log -1',
+    'echo $[$_PATH+1]; git log -1',
+    'echo $[$myPATH+1]; git log -1',
+    // arithmetic ends where its own brackets close, so a name after it is only an argument
+    'echo "[$[1]" HOME; git log -1',
+    'echo "{${x:0}" HOME; git log -1',
+    'echo ${x} HOME; git log -1',
+    'echo ${a[0]} HOME; git log -1',
+    'echo $((1+1)) HOME; git log -1',
+    // not a substring expansion: bash rejects it, patterns and defaults are not arithmetic
+    'echo "${.:n:HOME}"; git log -1',
+    'echo ${x#HOME} ${y:-PATH}; git log -1',
+    'echo "$ab:HOME"; git log -1',
+    'echo {x:HOME}; git log -1',
+    // not an assigned subscript
+    'echo .[PATH]=1; git log -1',
+    'echo a[HOME] = 1; git log -1',
+    'a[0]=1; echo HOME; git log -1',
     "env --split-string 'git log -1'",
     'TZ=UTC; git log -1',
     'MYHOME=x; git log -1',
@@ -663,6 +691,22 @@ const blocked = [
     ["printf -v 'a[HOME=7]' 1; git log -p", 'global config'],
     ['[[ -v a[HOME=7] ]]; git log -p', 'global config'],
     ["test -v 'a[HOME=7]'; git log -p", 'global config'],
+    ["[ -v 'a[HOME=7]' ]; git log -p", 'global config'],
+    // the whole name before the subscript, and a subscript with spaces in it
+    ["read 'ab[HOME=7]' <<< 1; git log -p", 'global config'],
+    ["read 'a[HOME = 7]' <<< 1; git log -p", 'global config'],
+    ["read 'RANDOM[ 0 ]' <<< HOME=7; git log -p", 'global config'],
+    ['echo ${ab[HOME=7]}; git log -p', 'global config'],
+    ['[HOME=7]=1; git log -p', 'global config'],
+    // an escaped bracket does not close the subscript
+    ['a[\\]+HOME=7]=1; git log -p', 'global config'],
+    // legacy arithmetic that opens the line, and a name behind `$1` that follows a digit
+    ['$[HOME=7]; git log -p', 'global config'],
+    ['echo $[0$1HOME=7]; git log -p', 'global config'],
+    // a substring of an indirect, positional or two-digit parameter
+    ['echo ${!x:HOME=1}; git log -p', 'global config'],
+    ['echo ${@:HOME=1}; git log -p', 'global config'],
+    ['echo ${10:HOME=1}; git log -p', 'global config'],
     // so is a value given to one of bash's own integer variables
     ['RANDOM=HOME=7; git log -p', 'global config'],
     ['OPTIND=HOME=7; git log -p', 'global config'],
@@ -1909,6 +1953,38 @@ test('many integer variable names do not stall the hook, since their values are 
     });
     assert.equal(r.signal, null, 'hook timed out: integer values are read once per name');
     assert.equal(r.status, 0, r.stderr);
+});
+
+// spend() reads the clock once each time it is called, so the clock reads of one
+// decision count how often a command is checked against the time budget.
+function clockReads(command) {
+    const realNow = Date.now;
+    let reads = 0;
+    startBudget(60000);
+    Date.now = () => {
+        reads += 1;
+        return realNow();
+    };
+    try {
+        checkCommand(command);
+    } finally {
+        Date.now = realNow;
+    }
+    return reads;
+}
+
+test('every name read from arithmetic text is checked against the time budget', () => {
+    // Two values of one length: 501 names, and one name.
+    const many = clockReads(`RANDOM=${'a+'.repeat(500)}a`);
+    const one = clockReads(`RANDOM=${'a1'.repeat(500)}a`);
+    assert.ok(many - one >= 500, `${many} clock reads for 501 names, ${one} for one`);
+});
+
+test('every character searched for a closing bracket is checked against the time budget', () => {
+    // `$[` is searched for its `]`; `:[` opens nothing the hook reads.
+    const searched = clockReads(`echo $[${'1'.repeat(1000)}]`);
+    const unread = clockReads(`echo :[${'1'.repeat(1000)}]`);
+    assert.ok(searched - unread >= 1000, `${searched} clock reads searched, ${unread} not`);
 });
 
 test('a word of many wildcards cannot stall the hook into a timeout, so a command behind it is still refused (#142)', () => {

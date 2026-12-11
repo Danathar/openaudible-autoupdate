@@ -632,7 +632,8 @@ function substringArithmetic(text, i) {
     // A subscript may hold subscripts of its own (`${a[a[0]]:1}`).
     if (inner[after] === '[') after = closeDelimiter(inner, after, '[', ']') + 1;
     const rest = inner.slice(after);
-    return rest.startsWith(':') && !'-=+?'.includes(rest[1] ?? '-') ? rest.slice(1) : null;
+    // The leading `:` stays in the text returned: it is no part of a name.
+    return rest.startsWith(':') && !'-=+?'.includes(rest.charAt(1)) ? rest : null;
 }
 
 // The `${name[` that opens a subscripted expansion.
