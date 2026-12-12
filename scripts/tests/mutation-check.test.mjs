@@ -984,7 +984,7 @@ test('when the budget runs out it stops the whole run, removes the sandbox and l
     const dir = splitRepo();
     try {
         const r = budgetRun(dir, 'hang', '0.1');
-        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.equal(r.status, 3, r.stdout + r.stderr);
         assert.match(r.stdout, /== scripts-tool-1: stopped, the time budget ran out/);
         assert.match(
             r.stdout,
@@ -1000,11 +1000,43 @@ test('when the budget runs out it stops the whole run, removes the sandbox and l
     }
 });
 
+test('a run that only ran out of time exits 3, not 1; a survivor or an untested script still exits 1', () => {
+    const dir = splitRepo();
+    try {
+        const budget = budgetRun(dir, 'hang', '0.1');
+        assert.equal(budget.status, 3, budget.stdout + budget.stderr);
+        assert.match(budget.stdout, /time budget ran out before these changed lines were checked/);
+        assert.doesNotMatch(budget.stdout, /mutant\(s\) on changed lines survived/);
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+    // A survivor from a finished run plus lines not reached: still a failure.
+    const withSurvivor = splitRepo();
+    try {
+        const r = budgetRun(withSurvivor, 'survivor-then-hang', '0.1');
+        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.match(r.stdout, /\n- scripts\/tool\.mjs:3-25\n/);
+    } finally {
+        rmSync(withSurvivor, { recursive: true, force: true });
+    }
+    // A changed script with no test file plus lines not reached: still a failure.
+    const withUntested = splitRepo();
+    try {
+        commit(withUntested, { 'scripts/untested.mjs': 'export const u = 1;\n' });
+        const r = budgetRun(withUntested, 'hang', '0.1');
+        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.match(r.stdout, /- scripts\/untested\.mjs/);
+        assert.match(r.stdout, /\n- scripts\/tool\.mjs:1-1\n/);
+    } finally {
+        rmSync(withUntested, { recursive: true, force: true });
+    }
+});
+
 test('a run stopped before Stryker made its sandbox is reported the same way', async () => {
     const dir = splitRepo();
     try {
         const r = budgetRun(dir, 'hang-before-sandbox', '0.1');
-        assert.equal(r.status, 1, r.stdout + r.stderr);
+        assert.equal(r.status, 3, r.stdout + r.stderr);
         assert.match(r.stdout, /== scripts-tool-1: stopped, the time budget ran out/);
         assert.match(r.stdout, /\n- scripts\/tool\.mjs:1-1\n- scripts\/tool\.mjs:3-25\n/);
         assert.ok(await gone(Number(readFileSync(join(dir, 'test-pid'), 'utf8'))));
