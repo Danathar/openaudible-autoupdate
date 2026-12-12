@@ -36,6 +36,18 @@ their tier: a change that adds a permission, token scope or secret;
 `.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads, moves or uses
 a signing key; and `LICENSE*`.
 
+Only the path part of that list can be enforced mechanically. This repository
+cannot do it: the `protect main` ruleset requires no code owner review. The
+path part (`.github/rulesets/**`, `.github/CODEOWNERS`, `LICENSE*`) is kept by
+the hive's merge setting `auto_merge.human_merge_paths`, which holds those
+globs and makes the hive leave a matching pull request for the owner to merge.
+That setting lives in the hive, not in this repository, only the owner can
+change it, and this repository cannot check it. If it is empty, a green agent
+pull request that edits one of those paths merges like any other, so a reviewer
+who sees such a path in a diff holds the pull request for the owner. A new
+permission, token scope or secret and signing-key use cannot be matched by a
+path; they rest on the reviewer reading the diff.
+
 Owner decision 2026-11-23, applied here 2026-12-11: routine changes merge on CI and the hive's review.
 
 ## The install path is Tier 1
