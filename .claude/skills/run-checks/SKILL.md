@@ -5,7 +5,7 @@ description: Run the project's static analysis and tests (shellcheck, bats, opti
 
 # run-checks
 
-From the repo root (use absolute paths or `git -C`, not `cd`):
+From the repo root (use absolute paths, not `cd`; run a relative `git -C <dir>` as a call of its own):
 
 ```bash
 git ls-files -z '*.sh' '*.bash' '*.bats' | xargs -0 shellcheck

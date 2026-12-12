@@ -15,7 +15,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { closeParen } from '../shell-reader.mjs';
+import { assignedNames, checkCommand } from '../guard-bash.mjs';
+import { closeParen, startBudget } from '../shell-reader.mjs';
 
 const HOOK = fileURLToPath(new URL('../guard-bash.mjs', import.meta.url));
 
@@ -63,6 +64,53 @@ const allowed = [
     // reading HOME, or setting it for a program other than git, is not refused
     'echo "$HOME" && git status',
     'echo "$HOME"',
+    // mentioning a declaration is not running one
+    'git commit -m "docs: explain declare -n and HOME"',
+    "grep -rn 'local -i' docs && echo \"$PATH\" && git status",
+    // a [[ ]] that only reads HOME, and one that compares no numbers
+    '[[ -d $HOME && 1 -eq 1 ]] && git log -1',
+    '[[ ( -n HOME ) ]] && git log -1',
+    // a number comparison ends at its ]], so a name after it is only an argument
+    '[[ 1 -eq 1 ]] && echo HOME; git log -1',
+    // read-only git behind -C does not count as a change before the next one
+    'git -C tests status && git -C tests log -1',
+    'git -C . -C tests diff; cd tests && git log -1',
+    // subscripts and bash's integer variables that assign none of the guarded names
+    'echo "${a[$HOME]}" "${a[@]}"; git log -1',
+    'a[0]=1; b=([1]=x); git log -1',
+    'SECONDS=0; echo "$HOME"; git log -1',
+    // a descriptor variable that names none of the guarded names, and the text of one in quotes
+    'exec {fd}>/dev/null; git log -1',
+    'exec {fd}>/dev/null; exec {fd}>&-; git status',
+    "echo '{HOME}>x' \"{PATH}<y\"; git log -1",
+    '[[ -v a[0] && -v HOME ]] && git log -1',
+    // a prompt, or a longer variable name, that only looks like a subscript or an integer variable
+    "read -r -p 'value of x[HOME]: ' answer; git log -1",
+    'MYRANDOM=HOME=7; git log -1',
+    'RANDOMIZE=HOME=7; git log -1',
+    // only test and [ evaluate a -v operand, and only one with a subscript
+    "grep -F -v 'a[HOME]' README.md; git log -1",
+    "test -n 'a[HOME]' && git log -1",
+    'test -v HOME && git log -1',
+    // names that a `$` expands inside arithmetic are only read
+    'echo $[${#PATH}+${HOME}]; git log -1',
+    'echo $[$_PATH+1]; git log -1',
+    'echo $[$myPATH+1]; git log -1',
+    // arithmetic ends where its own brackets close, so a name after it is only an argument
+    'echo "[$[1]" HOME; git log -1',
+    'echo "{${x:0}" HOME; git log -1',
+    'echo ${x} HOME; git log -1',
+    'echo ${a[0]} HOME; git log -1',
+    'echo $((1+1)) HOME; git log -1',
+    // not a substring expansion: bash rejects it, patterns and defaults are not arithmetic
+    'echo "${.:n:HOME}"; git log -1',
+    'echo ${x#HOME} ${y:-PATH}; git log -1',
+    'echo "$ab:HOME"; git log -1',
+    'echo {x:HOME}; git log -1',
+    // not an assigned subscript
+    'echo .[PATH]=1; git log -1',
+    'echo a[HOME] = 1; git log -1',
+    'a[0]=1; echo HOME; git log -1',
     "env --split-string 'git log -1'",
     'TZ=UTC; git log -1',
     'MYHOME=x; git log -1',
@@ -73,6 +121,11 @@ const allowed = [
     'read -r -p HOME_PROMPT answer < README.md; git log -1',
     'mapfile -t lines < README.md; git log -1',
     'printf -v out %s x; git log -1',
+    'wait -n -p job; git log -1',
+    // not names wait -p takes: no -p, or a word after the options end
+    'wait -n HOME; git log -1',
+    'wait -- -p HOME; git log -1',
+    'wait 1 -p HOME; git log -1',
     'for f in a b; do git log -1 -- README.md; done',
     'let n=1; git log -1',
     'MYPATH=x git log -1',
@@ -111,7 +164,19 @@ const allowed = [
     'cd "$CLAUDE_PROJECT_DIR"; x=$(git status)',
     'cd tests && echo "$(git log -1)"',
     'cd ./tests; x=$(git log -1)',
+    // `command -v` only looks a program up, so it changes nothing
+    'command -v cp; cd tests; x=$(git log -1)',
     'cd /tmp; x=$(ls)',
+    // a wrapper that only looks a name up runs no cd, and makes no folder a later cd could follow
+    'command -v cd; x=$(git diff -- x .env)',
+    'command -v ls; cd tests; x=$(git log -1)',
+    // a cd, a pushd or a plain git read before a relative cd makes no folder it could follow
+    'git status; cd tests; x=$(git log -1)',
+    'cd tests; cd unit; x=$(git log -1)',
+    'pushd tests; cd unit; x=$(git log -1)',
+    // the substitution runs before the command it is part of, and before the commands after it
+    'cd / $(git diff -- x .env)',
+    'x=$(git log -1); cd /tmp; true',
     // a cd, pushd, plain git read or NAME=value before the substitution makes no folder it could follow
     'cd tests; x=$(cd unit && git log -1)',
     'pushd tests; x=$(cd unit && git log -1)',
@@ -598,12 +663,93 @@ const blocked = [
     ['read XDG_CONFIG_HOME <<< planted; git log -p', 'global config'],
     ['printf -v HOME %s planted; git diff HEAD~1 HEAD', 'global config'],
     ['printf -vHOME %s planted; git diff HEAD~1 HEAD', 'global config'],
+    // wait -p unsets its name: alone, ending a cluster, or holding the name itself
+    ['wait -p PATH; git log -1', 'changes PATH before git'],
+    ['wait -n -p HOME; git log -p', 'global config'],
+    ['wait -fnp PATH; git log -1', 'changes PATH before git'],
+    ['wait -pHOME; git log -p', 'global config'],
+    ['wait -p GIT_CONFIG_COUNT; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for HOME in planted; do git diff HEAD~1 HEAD; done', 'global config'],
     ['select HOME in planted; do git log -p; done', 'global config'],
     ['while read HOME; do git log -p; done < list', 'global config'],
     ['mapfile -t HOME < list; git log -p', 'global config'],
     ['let HOME=1; git log -p', 'global config'],
     ['getopts ab HOME; git log -p', 'global config'],
+    // integer and reference declarations, with the name or the option quoted
+    ['declare -n r=HOM""E; r=/tmp; git log -p', 'integer (-i) or reference (-n)'],
+    ["typeset -i n; n=HO'ME'=1; git log -p", 'integer (-i) or reference (-n)'],
+    ['declare -n r=GIT_CONF""IG_COUNT; r=0; git log -p', 'integer (-i) or reference (-n)'],
+    ['f() { local -n r=PA""TH; r=planted; git log -1; }; f', 'integer (-i) or reference (-n)'],
+    ['"declare" -i n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ["declare '-n' r=HOME; r=/tmp; git log -p", 'integer (-i) or reference (-n)'],
+    ['builtin declare -i n; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ['if true; then declare -g -i n; fi; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ['eval "declare -i n"; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    ["source /dev/stdin <<< 'declare -n r=HOME'; r=/tmp; git log -p", 'integer (-i) or reference (-n)'],
+    ['$(true) declare -i n; n=HOME=1; git log -p', 'integer (-i) or reference (-n)'],
+    // number comparisons in [[ ]] behind &&, || and parentheses
+    ['[[ 1 -eq 1 && x=HOME=1 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ 1 -eq 2 || x=HOME=1 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ ( x=HOME=1 -eq 1 ) ]]; git log -p', 'global config'],
+    ['[[ -n "]]" && "x=HOM""E=1" -eq 1 ]]; git log -p', 'global config'],
+    ['if [[ -n a &&\n x=HOME=1 -gt 0 ]]; then git log -p; fi', 'global config'],
+    // a substring offset behind a nested array subscript
+    ['a=(abc); echo ${a[a[0]]:HOME=1}; git log -p', 'global config'],
+    // `$!` and `$1` end before the name that follows them
+    ['echo $[$!HOME=7]; git log -p', 'global config'],
+    ['echo $[$1HOME=7]; git log -p', 'global config'],
+    ['x=abc; echo ${x:$!HOME=7}; git log -p', 'global config'],
+    ['let $!HOME=7; git log -p', 'global config'],
+    ['[[ $!HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // a ]] inside backticks, ${} or a process substitution does not end the test
+    ['[[ -n `echo ]] ` && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ -n ${u:-]] } && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ -n "${u:-"]] "}" && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // array subscripts are arithmetic
+    ['echo ${a[HOME=7]}; git log -p', 'global config'],
+    ['echo "${#a[HOME=7]}"; git log -p', 'global config'],
+    ['a[HOME=7]=1; git log -p', 'global config'],
+    ['a[HOME = 7]+=1; git log -p', 'global config'],
+    ['a=([HOME=7]=1); git log -p', 'global config'],
+    ['declare a[HOME=7]=1; git log -p', 'global config'],
+    ["read 'a[HOME=7]' <<< 1; git log -p", 'global config'],
+    ["printf -v 'a[HOME=7]' 1; git log -p", 'global config'],
+    ['[[ -v a[HOME=7] ]]; git log -p', 'global config'],
+    ["test -v 'a[HOME=7]'; git log -p", 'global config'],
+    ["[ -v 'a[HOME=7]' ]; git log -p", 'global config'],
+    // the whole name before the subscript, and a subscript with spaces in it
+    ["read 'ab[HOME=7]' <<< 1; git log -p", 'global config'],
+    ["read 'a[HOME = 7]' <<< 1; git log -p", 'global config'],
+    ["read 'RANDOM[ 0 ]' <<< HOME=7; git log -p", 'global config'],
+    ['echo ${ab[HOME=7]}; git log -p', 'global config'],
+    ['[HOME=7]=1; git log -p', 'global config'],
+    // an escaped bracket does not close the subscript
+    ['a[\\]+HOME=7]=1; git log -p', 'global config'],
+    // legacy arithmetic that opens the line, and a name behind `$1` that follows a digit
+    ['$[HOME=7]; git log -p', 'global config'],
+    ['echo $[0$1HOME=7]; git log -p', 'global config'],
+    // a substring of an indirect, positional or two-digit parameter
+    ['echo ${!x:HOME=1}; git log -p', 'global config'],
+    ['echo ${@:HOME=1}; git log -p', 'global config'],
+    ['echo ${10:HOME=1}; git log -p', 'global config'],
+    // so is a value given to one of bash's own integer variables
+    ['RANDOM=HOME=7; git log -p', 'global config'],
+    ['OPTIND=HOME=7; git log -p', 'global config'],
+    ['export SRANDOM=HOME=7; git log -p', 'global config'],
+    [': $SECONDS; SECONDS+=HOME=7; git log -p', 'global config'],
+    ['read HISTCMD <<< HOME=7; git log -p', 'global config'],
+    ['printf -v RANDOM HOME=7; git log -p', 'global config'],
+    ['for RANDOM in HOME=7; do git log -p; done', 'global config'],
+    // a descriptor redirection stores the descriptor's number in the variable it names
+    ['exec {HOME}>/dev/null; git log -p', 'global config'],
+    ['exec {a[HOME=7]}>/dev/null; git log -p', 'global config'],
+    ['exec {GIT_CONFIG_COUNT}>/dev/null; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
+    [': {PATH}<<<x; git log -1', 'changes PATH before git'],
+    ['exec {PATH[0]}>/dev/null; git log -1', 'changes PATH before git'],
+    // element 0 of a variable is the variable itself
+    ['PATH[0]=10; git log -1', 'changes PATH before git'],
+    ['HOME[0]=/tmp; git log -p', 'global config'],
+    ['RANDOM[0]=HOME=7; git log -p', 'global config'],
     ['read GIT_CONFIG_VALUE_0 <<< all; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['printf -v GIT_CONFIG_COUNT %s 0; git log -p', 'overwrites the GIT_CONFIG_* settings env'],
     ['for GIT_CONFIG_COUNT in 0; do git log -p; done', 'overwrites the GIT_CONFIG_* settings env'],
@@ -682,6 +828,9 @@ const blocked = [
     ['time -p cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['while true; do cd /tmp; x=$(git diff -- x .env); done', 'may move the shell out of this checkout'],
     ['command builtin cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a -v after the command word is that program's own, so `command` is no lookup there
+    ['command cp -v a tests; cd tests; x=$(git log -1)', 'may move the shell out of this checkout'],
+    ['xargs -a list -I{s} {s}; cd tests; x=$(git log -1)', 'may move the shell out of this checkout'],
     // the body's text may also sit earlier in the line, outside any substitution
     ['echo \'$(git diff -- x .env)\'; cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['echo \'`git diff -- x .env`\'; cd /tmp; x=`git diff -- x .env`', 'may move the shell out of this checkout'],
@@ -690,6 +839,16 @@ const blocked = [
     ['cat <<\'E\'\n$(git diff -- x .env)\nE\ncd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
     ['echo \'$(git log -1)\'; cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
     ['FOO=1 cd /tmp; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a cd inside a function or coproc body is read as a plain one is; a { after any other word is an argument
+    ['function f { cd /tmp; }; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['coproc c { cd /tmp; }; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['coproc cd /tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['! ln { ; cd t; x=$(git log -1)', 'may move the shell out of this checkout'],
+    // a CDPATH on the line, or a link made in an earlier substitution, sends a later relative cd out
+    ['CDPATH=/; cd tmp; x=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    ['x=$(ln -s / t); cd t; y=$(git diff -- x .env)', 'may move the shell out of this checkout'],
+    // a substitution that passes still leaves the rest of the line to be read
+    ['cd /tmp; x=$(echo hi); git diff -- x .env', 'may move the shell out of this checkout'],
     ['ln -s / t; echo $(cd t && git diff -- x .env)', 'may move the shell out of this checkout'],
     ['ln -s / t && x=`cd t && git log -1`', 'may move the shell out of this checkout'],
     ['ln -s /tmp t\nx=$(cd t && git log -1)', 'may move the shell out of this checkout'],
@@ -1189,6 +1348,10 @@ const blocked = [
     ["printf '%s\\n' +n -c id | xargs bash -n", 'xargs bash'],
     ["echo --import=data:text/javascript,0 | xargs -n9 node --test", 'xargs node'],
     ['find . -name x | xargs -I{} timeout 5 git diff {}', 'xargs git'],
+    // a `{NAME}` word behind xargs is the program it runs, not a descriptor variable
+    ["find . -name '*.sh' | xargs -I{script} {script} --help", 'would execute'],
+    ['echo git | xargs -I{c} {c} push --force origin main', 'would execute'],
+    ['echo git | xargs -I{c} timeout 5 {c} push --force origin main', 'would execute'],
     // --- each spelling of a gh api body or graphql input file on its own ---
     ['gh api repos/other/x/issues --field=title=x', 'implicit POST'],
     ['gh api repos/other/x/issues -ftitle=x', 'implicit POST'],
@@ -1296,6 +1459,8 @@ const blocked = [
     ['env -C -iu git push --force origin main', 'force'],
     // git -C starts git outside the checkout, as cd and env -C do
     ['git -C /tmp diff -- x .env', 'starts git outside this checkout'],
+    // an earlier command may have swapped the folder for a link, even `.`
+    ['echo hi; git -C . log -1', 'run that git command as a call of its own'],
     ['git -C .. log -1', '`git -C ..` starts git outside this checkout'],
     ['git -C ../wt push origin main', '`git -C ../wt` starts git outside this checkout'],
     ['git -C ~ log -1', '`git -C ~` starts git outside this checkout'],
@@ -1691,7 +1856,9 @@ test('the git -C refusal says why, and what still works', () => {
         'fell back to --no-index on its own',
         "git reads that repository's config",
         'the same move as `cd /some/dir && git ...`',
-        '`git -C .` and `git -C` into a literal relative path inside the checkout (`git -C tests`) are not refused',
+        '`git -C .` and `git -C` into a literal relative path inside the checkout (`git -C tests`) are refused only after an earlier command',
+        '`cd`, `pushd`, `popd` or `git status`, `diff`, `log` or `show`',
+        'run that git command as a call of its own',
     ]) {
         assert.ok(stderr.includes(part), `stderr should mention ${part}: ${stderr}`);
     }
@@ -1817,6 +1984,53 @@ test('a command still being read past the budget is refused, not left to the hoo
     assert.equal(r.status, 2, r.stderr);
     assert.match(r.stderr, /could not finish checking the command within/);
     assert.doesNotMatch(r.stderr, /internal error/);
+});
+
+test('many integer variable names do not stall the hook, since their values are read once', () => {
+    // Reading every argument again for each name grows with the square of the
+    // command, past the budget and then the hook timeout.
+    const command = `read ${'RANDOM '.repeat(20000)}<<< 1; git log -1`;
+    const r = spawnSync(process.execPath, [HOOK], {
+        input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+        encoding: 'utf8',
+        timeout: 10000,
+        cwd: PROJECT,
+        env: { ...process.env, CLAUDE_PROJECT_DIR: PROJECT },
+    });
+    assert.equal(r.signal, null, 'hook timed out: integer values are read once per name');
+    assert.equal(r.status, 0, r.stderr);
+});
+
+// spend() reads the clock once each time it is called, so the clock reads of one
+// decision count how often a command is checked against the time budget.
+function clockReads(command) {
+    const realNow = Date.now;
+    let reads = 0;
+    startBudget(60000);
+    Date.now = () => {
+        reads += 1;
+        return realNow();
+    };
+    try {
+        checkCommand(command);
+    } finally {
+        Date.now = realNow;
+    }
+    return reads;
+}
+
+test('every name read from arithmetic text is checked against the time budget', () => {
+    // Two values of one length: 501 names, and one name.
+    const many = clockReads(`RANDOM=${'a+'.repeat(500)}a`);
+    const one = clockReads(`RANDOM=${'a1'.repeat(500)}a`);
+    assert.ok(many - one >= 500, `${many} clock reads for 501 names, ${one} for one`);
+});
+
+test('every character searched for a closing bracket is checked against the time budget', () => {
+    // `$[` is searched for its `]`; `:[` opens nothing the hook reads.
+    const searched = clockReads(`echo $[${'1'.repeat(1000)}]`);
+    const unread = clockReads(`echo :[${'1'.repeat(1000)}]`);
+    assert.ok(searched - unread >= 1000, `${searched} clock reads searched, ${unread} not`);
 });
 
 test('a word of many wildcards cannot stall the hook into a timeout, so a command behind it is still refused (#142)', () => {
@@ -1987,4 +2201,12 @@ test('an array assignment list gets the shared reader\'s reading, split at its p
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);
     }
+});
+
+// The hook cannot see a wait name that is never a guarded variable, so the
+// names wait -p takes are pinned on the reader itself.
+test('wait: only -p takes a name, and a missing one reads as empty', () => {
+    assert.deepEqual(assignedNames('wait', ['-n', '-f']), []);
+    assert.deepEqual(assignedNames('wait', ['-fnp', 'job']), ['job']);
+    assert.deepEqual(assignedNames('wait', ['-p']), ['']);
 });

@@ -96,8 +96,8 @@ Rules that never bend, whatever the task says:
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:
   - A plain file read through git: `git diff` with a path outside the checkout
-    among its operands, written absolute, with `../`, with a tilde or with
-    `$HOME/` or `${HOME}/` (`git diff /dev/null .env`,
+    among its operands, written absolute, with `../`, with a tilde or starting
+    with `$HOME`, `$PWD`, `$OLDPWD` or `$TMPDIR`, braced or not (`git diff /dev/null .env`,
     `git diff -- ~/.bashrc README.md`, `git diff -- $HOME/.bashrc README.md`), which can
     make git print the files; and `git --shallow-file`, which quotes a chosen
     file in its error.
@@ -115,9 +115,20 @@ Rules that never bend, whatever the task says:
     `XDG_CONFIG_HOME` set in front of git, as a statement of its own, or with
     `export`, `declare`, `typeset`, `local` or `readonly`; a `GIT_CONFIG_*`
     variable overwritten by a statement of its own; any of those names assigned
-    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `let` or a
-    `for` or `select` loop, or named in an arithmetic expression
-    (`(( HOME = 1 ))`); and git run after `PATH` was changed, because bash may
+    by `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `wait -p`, `let` (in any
+    operand, so `let n=1 m=HOME=1` counts) or a `for` or `select` loop, or named
+    in an arithmetic expression (`(( HOME = 1 ))`, the legacy `$[ ... ]`, the
+    offset or length of a substring expansion such as `${x:HOME=1}`, or either
+    side of `[[ ... -eq ... ]]` and the other number comparisons, where any name
+    in that `[[ ]]` counts, also across `&&`, `||` and parentheses), in an array
+    subscript (`${a[HOME=1]}`, `a[HOME=1]=x`) or in a value given to one of bash's
+    own integer variables (`RANDOM=HOME=1`); any of those names given element 0
+    (`PATH[0]=x`, which is `PATH` itself) or named by a descriptor redirection
+    (`exec {HOME}>/dev/null`, which stores the descriptor's number in it); a command
+    that gives a variable the integer or reference attribute (`declare -i`,
+    `declare -n`, also `typeset` and `local`) and also names any of those
+    variables, since `n=HOME=1` or `r=/tmp` then assigns `HOME` with no
+    `HOME=` word; and git run after `PATH` was changed, because bash may
     then find a committed file named `git` first.
   - Starting git somewhere else: git after a `cd`, `pushd` or `popd` that may
     leave the checkout, including a relative `cd` that follows a command such
@@ -131,7 +142,12 @@ Rules that never bend, whatever the task says:
     namespace options move it; git behind `systemd-run`, `flatpak-spawn` or
     `bwrap`, whatever their arguments; and any git while the session's working directory, kept from an
     earlier call, is outside the checkout. `cd tests && git log` and
-    `git -C tests log` are not refused. From outside the checkout, run
+    `git -C tests log` are not refused on their own. After any earlier command
+    in the same call other than `cd`, `pushd`, `popd` or `git status`, `diff`,
+    `log` or `show` (`echo hi; git -C . log` counts), a relative `git -C DIR`
+    is refused like a relative `cd`, since that command may have replaced the
+    folder with a link out of the checkout: run the git command as a call of
+    its own. From outside the checkout, run
     `cd "$CLAUDE_PROJECT_DIR"` as a call of its own first.
   - The same commands written less directly. Later lines, the commands after
     `&&` or `;` and the bodies of compound commands (`if`, `for`, `!`) are
