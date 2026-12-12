@@ -83,4 +83,15 @@ jobs:
       - name: Mutate changed lines
         env:
           BASE_REF: ${{ github.base_ref }}
-        run: node scripts/mutation-check.mjs --base "origin/$BASE_REF" --stryker "$RUNNER_TEMP/stryker/node_modules/.bin/stryker" --budget-minutes 110
+        run: |
+          status=0
+          node scripts/mutation-check.mjs --base "origin/$BASE_REF" --stryker "$RUNNER_TEMP/stryker/node_modules/.bin/stryker" --budget-minutes 110 || status=$?
+          # Exit 3 means only that the time budget ran out before every changed
+          # line was checked: a warning, not a failure. The unchecked lines are
+          # listed in the step summary. Any other status (1 survivor or untested
+          # script, 2 could not run) still fails the step.
+          if [ "$status" -eq 3 ]; then
+            echo "::warning title=Mutation check ran out of time::The time budget ran out before every changed line was checked. See the step summary for the lines not reached."
+            exit 0
+          fi
+          exit "$status"

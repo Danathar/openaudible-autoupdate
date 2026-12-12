@@ -73,8 +73,10 @@ for the lines a pull request changes (#155).
   @stryker-mutator/core@10.0.0`, outside the checkout; the repository has no `package.json`.
   `scripts/mutation-check.mjs` is dependency-free and `stryker.config.mjs` holds the Stryker settings.
 - **Result:** exit 0 means no new survivor, 1 a new survivor (each listed with a ready-to-fill ledger entry,
-  and in the step summary under GitHub Actions) or changed lines the time budget did not reach, 2 the check
-  could not run. A full guard test run is about 30 s and runs once per mutant.
+  and in the step summary under GitHub Actions) or a changed script with no test, 2 the check could not
+  run, 3 the time budget did not reach some changed lines and nothing else was wrong (the workflow turns
+  this into a `::warning::` annotation and a passing step; the unreached lines stay listed in the summary).
+  A survivor or an untested script still gives 1 even when lines were also not reached. A full guard test run is about 30 s and runs once per mutant.
 - **Time budget:** a hook change of about 100 lines has about 300 mutants, which takes longer than the
   45-minute CI job may run; the first such pull request (#159) was cancelled with no result at all (#161). So a
   test command's changed lines are split into Stryker runs of about 20 lines (whole `git diff` ranges, never

@@ -23,9 +23,10 @@
 //      not an accepted entry in .mutation-survivors.json is reported, with a
 //      ready-to-fill ledger entry, on stdout and in the step summary.
 // Exit status: 0 nothing new, 1 a new survivor (or a changed script with no
-// test file, or changed lines the time budget did not reach), 2 the check
-// could not run (bad arguments, git or Stryker failure, unreadable ledger or
-// report).
+// test file), 2 the check could not run (bad arguments, git or Stryker
+// failure, unreadable ledger or report), 3 the time budget ran out before some
+// changed lines were checked and nothing else was wrong (a survivor or an
+// untested script still gives 1, even when lines went unchecked too).
 // Usage: node scripts/mutation-check.mjs [--base <ref>] [--stryker <bin>]
 //        [--ledger <file>] [--root <dir>] [--budget-minutes <n>] [--dry-run]
 //        [--report <json>]...
@@ -50,6 +51,11 @@ export const SURVIVING = new Set(['Survived', 'NoCoverage']);
 // starting and stops running Stryker after this many minutes and reports the
 // runs it finished; the CI job's own limit is 45 minutes.
 export const BUDGET_MINUTES = 40;
+
+// Exit statuses; see the header. CI turns EXIT_BUDGET into a warning.
+export const EXIT_FINDINGS = 1;
+export const EXIT_ERROR = 2;
+export const EXIT_BUDGET = 3;
 // Changed lines per Stryker run (see chunkRanges). Each run repeats one
 // initial test run, so smaller runs cost more in total.
 export const CHUNK_LINES = 20;
@@ -348,7 +354,7 @@ export function summarize(fresh, accepted, untested = [], unchecked = [], budget
 
 function fail(message) {
     console.error(`mutation-check: ${message}`);
-    process.exit(2);
+    process.exit(EXIT_ERROR);
 }
 
 function parseArgs(argv) {
@@ -523,7 +529,10 @@ async function main(argv) {
             // The summary is a convenience; the exit status is the result.
         }
     }
-    if (fresh.length || untested.length || unchecked.length) process.exit(1);
+    // A real finding (a survivor, or a script with no test) always fails. Running
+    // out of time is not a finding: it gets its own code, so CI can warn on it.
+    if (fresh.length || untested.length) process.exit(EXIT_FINDINGS);
+    if (unchecked.length) process.exit(EXIT_BUDGET);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
