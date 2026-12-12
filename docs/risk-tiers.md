@@ -36,15 +36,16 @@ their tier: a change that adds a permission, token scope or secret;
 `.github/rulesets/**`; `.github/CODEOWNERS`; anything that reads, moves or uses
 a signing key; and `LICENSE*`.
 
-Only the path part of that list can be enforced mechanically. This repository
-cannot do it: the `protect main` ruleset requires no code owner review. The
-path part (`.github/rulesets/**`, `.github/CODEOWNERS`, `LICENSE*`) is kept by
-the hive's merge setting `auto_merge.human_merge_paths`, which holds those
-globs and makes the hive leave a matching pull request for the owner to merge.
-That setting lives in the hive, not in this repository, only the owner can
-change it, and this repository cannot check it. If it is empty, a green agent
+Only the path part of that list can be enforced mechanically, and not in this
+repository (the ruleset requires no code owner review, as noted below). The path part
+(`.github/rulesets/**`, `.github/CODEOWNERS`, `LICENSE*`) is meant to be kept by
+the hive's merge setting `auto_merge.human_merge_paths`: once it holds those
+globs, the hive leaves a matching pull request for the owner to merge. That
+setting lives in the hive, not in this repository, only the owner can change
+it, and this repository cannot check it. Until the owner sets it, a green agent
 pull request that edits one of those paths merges like any other, so a reviewer
-who sees such a path in a diff holds the pull request for the owner. A new
+who sees such a path in a diff asks the owner to merge it and tells the hive to
+keep it back by putting the `hold` label on the pull request. A new
 permission, token scope or secret and signing-key use cannot be matched by a
 path; they rest on the reviewer reading the diff.
 
