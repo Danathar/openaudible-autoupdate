@@ -209,7 +209,7 @@ still apply to the pull request; this section only removes the question.
   note such as "a human edits this file"): turning a documented pass into a
   hit is widening, not overturning an owner decision. Only adding an
   allow-list entry or exception, removing a rule, or narrowing a match is
-  loosening.
+  loosening (but see "Narrowing a check so a fix can land" below).
 - **Repeating an earlier decision.** A change the owner already approved in
   another `Danathar/*` repository: the same check, the same workflow fix, the
   same signature or record-line rollout. It is approved here too. Link the
