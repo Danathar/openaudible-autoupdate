@@ -2190,7 +2190,24 @@ function checkSegment(words, state) {
         }
         return null;
     }
-    if (cmd === 'eval') return checkCommand(args.join(' '), nested());
+    // eval runs its text in this shell, not a subshell: a cd, pushd or export
+    // inside it holds for every later command, so `eval 'cd /tmp'; git diff
+    // -- x .env` runs git in /tmp as `cd /tmp; git diff -- x .env` does. What
+    // the text changed is carried back to this shell's state. A PATH change
+    // seen there is kept too, even one written before eval (`PATH=x eval ...`):
+    // in POSIX mode that assignment outlives eval, and keeping it only refuses more.
+    if (cmd === 'eval') {
+        const inner = nested();
+        const startExportedPath = inner.exportedPath;
+        const r = checkCommand(args.join(' '), inner);
+        if (r) return r;
+        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv']) {
+            if (Object.hasOwn(inner, key)) state[key] = inner[key];
+        }
+        if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
+        if (inner.pathChanged) state.pathChanged = true;
+        return null;
+    }
     if (DNF.has(cmd)) return checkDnf(cmd, args);
     if (cmd === 'rpm') return checkRpm(args);
     if (cmd === 'rpm-ostree' || cmd === 'bootc' || cmd === 'pkcon') return checkImageTool(cmd, args);
