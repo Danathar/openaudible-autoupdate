@@ -63,6 +63,8 @@ const allowed = [
     'node --test .claude/hooks/tests/',
     // reading HOME, or setting it for a program other than git, is not refused
     'echo "$HOME" && git status',
+    // an eval that changes no directory and no variable git reads leaves the git after it alone
+    "eval 'echo hi'; git log -1",
     'echo "$HOME"',
     // mentioning a declaration is not running one
     'git commit -m "docs: explain declare -n and HOME"',
@@ -814,6 +816,14 @@ const blocked = [
     ['readonly CDPATH=/tmp; cd x && git log -1', 'may move the shell out of this checkout'],
     ['CDPATH=/tmp; x="$(cd x && git log -1)"', 'may move the shell out of this checkout'],
     ['cd /tmp && bash -c "git status"', 'may move the shell out of this checkout'],
+    // eval runs its text in this shell, so a cd or pushd inside it moves the git after it (shared corpus *-eval-*)
+    ["eval 'cd /tmp'; git diff -- x .env", 'may move the shell out of this checkout'],
+    ["eval 'cd /tmp' && git diff -- x .env", 'may move the shell out of this checkout'],
+    ["eval 'cd ..'; git diff --stat", 'may move the shell out of this checkout'],
+    ["eval 'pushd /tmp'; git log -1", 'may move the shell out of this checkout'],
+    ["eval cd /tmp; git log -1", 'may move the shell out of this checkout'],
+    ["eval 'export PATH=/tmp/x'; git log -1", 'changes PATH before git'],
+    ["eval 'PATH=/tmp/x'; git log -1", 'changes PATH before git'],
     // the real path is read before the string runs, so a link the same string makes is followed out
     ['ln -s / t && cd t && git diff -- x .env', 'may move the shell out of this checkout'],
     ['ln -s /tmp t; cd t; git diff -- x .env', 'may move the shell out of this checkout'],
