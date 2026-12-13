@@ -84,6 +84,11 @@ const allowed = [
     'exec {fd}>/dev/null; exec {fd}>&-; git status',
     "echo '{HOME}>x' \"{PATH}<y\"; git log -1",
     '[[ -v a[0] && -v HOME ]] && git log -1',
+    // a quoted ]] is text, and declare with options but neither -i nor -n
+    "[[ -n ' ]] ' && 1 -eq 1 ]] && echo HOME; git log -1",
+    "[[ -n $' ]] ' && 1 -eq 1 ]] && echo HOME; git log -1",
+    '[[ -n $(echo ]] ) ]] && git log -1',
+    'declare -r; echo HOME; git log -1',
     // a prompt, or a longer variable name, that only looks like a subscript or an integer variable
     "read -r -p 'value of x[HOME]: ' answer; git log -1",
     'MYRANDOM=HOME=7; git log -1',
@@ -705,6 +710,14 @@ const blocked = [
     ['[[ -n `echo ]] ` && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
     ['[[ -n ${u:-]] } && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
     ['[[ -n "${u:-"]] "}" && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // nor does one in single quotes, in $' ', in $( ) or in <( )
+    ["[[ -n ' ]] ' && x=HOME=7 -eq 1 ]]; git log -p", 'global config'],
+    ["[[ -n $' ]] ' && x=HOME=7 -eq 1 ]]; git log -p", 'global config'],
+    ["[[ -n $'\\' ]] ' && x=HOME=7 -eq 1 ]]; git log -p", 'global config'],
+    ['[[ -n $(echo ]] ) && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    ['[[ -n <(echo ]] ) && x=HOME=7 -eq 1 ]]; git log -p', 'global config'],
+    // a [[ with no ]] is read to the end of the command
+    ['git log -p; [[ x=HOME=7 -eq 1', 'global config'],
     // array subscripts are arithmetic
     ['echo ${a[HOME=7]}; git log -p', 'global config'],
     ['echo "${#a[HOME=7]}"; git log -p', 'global config'],
