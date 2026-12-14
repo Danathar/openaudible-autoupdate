@@ -101,6 +101,25 @@ Rules that never bend, whatever the task says:
     `git diff -- ~/.bashrc README.md`, `git diff -- $HOME/.bashrc README.md`), which can
     make git print the files; and `git --shallow-file`, which quotes a chosen
     file in its error.
+  - A secret file read by a pre-approved checker. `shellcheck`, `bats`,
+    `bash -n` and `git log --stdin` print lines of the files they read
+    (shellcheck quotes each line it flags, bats and `bash -n` the line they
+    cannot parse, `git log --stdin` each line it cannot read as a revision),
+    so none of them may read a `.env` or `.env.*` file, `.netrc`, a `*.pem`,
+    `*.key` or `*.priv` file, an SSH private key (`id_rsa`, `id_ed25519`, ...)
+    or a saved login (`gh/hosts.yml`, `.docker/config.json`,
+    `containers/auth.json`): not as an operand, an option's value, nor through
+    a stdin redirection (`bash -n < .env`, `git log --stdin <.env`); no git
+    command may take its stdin from one. When the line also opens a numbered
+    or named file descriptor for input (`4<x.sh`, `3<>f`, `{fd}<x.sh`,
+    `{fd}<>f`, `{fd}<&3`), stdin stays the earlier `<`, so every input
+    redirection target on the line is checked, and a file descriptor
+    duplicated onto stdin (`3<.env <&3`) is refused. A word bash expands first (`$F`,
+    `$(...)`, a glob such as `.e*` that is not bounded by a literal `.sh`,
+    `.bash` or `.bats` ending) is refused as well for shellcheck and bats, and
+    on stdin. A test reads `.claude/settings.json` and refuses every
+    pre-approved prefix on each of these file shapes, so a newly pre-approved
+    checker cannot reopen the gap.
   - Another repository or an override of the safety setting: `--git-dir`,
     `--work-tree` and `--bare` before the git subcommand, and `-c` or
     `--config-env` naming a `safe.*` key such as `safe.bareRepository`.

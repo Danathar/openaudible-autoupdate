@@ -11,7 +11,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -369,7 +369,6 @@ const allowed = [
     'git diff $(git merge-base HEAD origin/main) openaudible-autoupdate.sh',
     'diff <(git show origin/main:openaudible-autoupdate.sh) openaudible-autoupdate.sh',
     'git diff `git merge-base HEAD origin/main` -- openaudible-autoupdate.sh',
-    'shellcheck $(git ls-files "*.sh") openaudible-autoupdate.sh',
     'wc -l $((1+2)) openaudible-autoupdate.sh',
     "bash <<'EOF'\necho harmless `date`\nEOF",
     'cat openaudible-autoupdate.sh | head -3',
@@ -1809,6 +1808,158 @@ const blocked = [
     ['echo $(case esac in (a|esac) gh pr merge 1;; esac)', 'gh pr merge'],
 ];
 
+// shellcheck, bats, `bash -n` and `git log --stdin` print lines of the files
+// they read (shellcheck quotes each line it flags, bats and `bash -n` the line
+// they cannot parse, `git log --stdin` each line it cannot read as a revision),
+// so none of them may read a secret file (#297).
+const SECRET = 'a file that can hold secrets';
+const EXPANDS = 'a word bash expands before';
+blocked.push(
+    ...[
+        '.env', 'sub/.env.local', '.netrc', 'tls/server.pem', 'server.key', 'signing.priv', '~/.ssh/id_rsa',
+        '~/.ssh/id_ed25519', '~/.ssh/id_ed25519_sk', '~/.ssh/id_ecdsa_sk', '~/.config/gh/hosts.yml', '~/.docker/config.json', '~/.config/containers/auth.json',
+        "'.env*'", '{README.md,.env}',
+    ].flatMap((name) => [
+        [`shellcheck ${name}`, SECRET],
+        [`shellcheck -x -s bash README.md ${name}`, SECRET],
+        // bats refuses a brace or wildcard word earlier, as one that may name the updater
+        [`bats ${name}`, /[{*]/.test(name) ? 'Blocked: `bats' : SECRET],
+        // a wildcard or brace beside -n is refused earlier, for +n
+        [`bash -n ${name}`, /[{*]/.test(name) ? 'only parses a script' : SECRET],
+        [`sh -n ${name}`, /[{*]/.test(name) ? 'only parses a script' : SECRET],
+    ]),
+    ['shellcheck --rcfile=.env openaudible-autoupdate.sh', SECRET],
+    ['shellcheck - < .env', SECRET],
+    // a process substitution is the checker's input, produced by a command this check does not read
+    ...['shellcheck <(<.env)', 'shellcheck <(cat .env)', 'bats <(cat .env)', 'bash -n <(cat ~/.ssh/id_ed25519)',
+        'git log --stdin < <(<.env)', 'shellcheck - < <(cat .env)'].map((cmd) => [cmd, 'a process substitution']),
+    // a here-string or here-document is the checker's stdin, expanded by bash first
+    ['shellcheck - <<< "$(<.env)"', SECRET],
+    ['bash -n <<< "$(<.env)"', SECRET],
+    ['git log --stdin <<< $(<~/.config/gh/hosts.yml)', EXPANDS],
+    ['git log --stdin <<< "$(<~/.config/gh/hosts.yml)"', SECRET],
+    ['shellcheck - <<< "$(cat .env)"', SECRET],
+    ['shellcheck - <<< "$(<$F)"', EXPANDS],
+    ['bats <<< "$(<.env)"', SECRET],
+    ['shellcheck - <<< "$(cat .e*)"', EXPANDS],
+    ['shellcheck - <<< "$(cat $F)"', EXPANDS],
+    ['bash -n <<< "$(cat ~/.ssh/id_*)"', EXPANDS],
+    ['git log --stdin <<< "$(cat .e*)"', EXPANDS],
+    ['shellcheck - <<< "$(echo "$(<.env)")"', SECRET],
+    ['shellcheck - <<EOF\n$(<.env)\nEOF', SECRET],
+    ['shellcheck $HOME/.ssh/id_rsa', SECRET],
+    ['bats --setup-suite-file=.env tests/unit', SECRET],
+    ['bats -F./.env tests/unit', SECRET],
+    ['bats tests/unit < .env', SECRET],
+    // words bash expands to a secret file before the checker reads it
+    ...['.e*', '.en?', '.[e]nv', 'tls/*', '~/.ssh/id_*', '"$F"', '$F', '${F}', '$(echo .env)', '`echo .env`', '.env*.sh', 'tests/*'].flatMap(
+        // bats refuses some of these earlier, as words that may name the updater
+        (word) => [[`shellcheck ${word}`, EXPANDS], [`bats ${word}`, 'Blocked: `bats']]
+    ),
+    ['shellcheck $(git ls-files "*.sh") openaudible-autoupdate.sh', EXPANDS],
+    ['shellcheck - < .e*', EXPANDS],
+    ['shellcheck --rcfile=.e* openaudible-autoupdate.sh', EXPANDS],
+    ['shellcheck tests/*.sh*', EXPANDS],
+    ['shellcheck {a.sh,.e*}', EXPANDS],
+    ['shellcheck $CLAUDE_PROJECT_DIR/$F', EXPANDS],
+    [`shellcheck x{${'{a,b}'.repeat(12)}`, 'more brace forms'],
+    ['bash -n < ~/.ssh/id_ed25519', SECRET],
+    ['bash -s < .env', SECRET],
+    ['bash .env', SECRET],
+    ['/usr/bin/shellcheck .env', SECRET],
+    ['timeout 5 shellcheck .env', SECRET],
+    ['git status; bash -n .netrc', SECRET],
+    ['bash -n .env -c x', SECRET],
+    ['bash -n -- .env -c x', SECRET],
+    ['sh -n .env -c x', SECRET],
+    // after `--` a -c is the script file name and .env a positional parameter: not skipped
+    ['bash -n -- -c x .env', SECRET],
+    // bash expands a `<` word before the shell reads its script from it
+    ['bash -n < .e*', EXPANDS],
+    ['bash -n < $F', EXPANDS],
+    ['sh -n < ~/.ssh/id_*', EXPANDS],
+    // a stdin word that may name the updater is refused earlier, by the updater rule
+    [`bash -n < x{${'{a,b}'.repeat(12)}`, 'more brace forms'],
+    ['shellcheck {a,b}{a,b}{a,b}{a,b}{a,b}{a.sh,.env}', 'more brace forms'],
+    // -c is still checked when options before it take a value
+    ["bash --rcfile x -c 'git push --force origin main'", 'force push'],
+    ["sh -n x -c 'git push --force origin main'", 'force push'],
+    // git log --stdin quotes each line of stdin it cannot read as a revision
+    ['git log --stdin <.env', SECRET],
+    ['git log --stdin < ~/.config/gh/hosts.yml', SECRET],
+    ['git log --stdin < $F', EXPANDS],
+    ['git log --stdin < .e*', EXPANDS],
+    ['git rev-list --stdin < ~/.netrc', SECRET],
+    ['git status < .env', SECRET],
+    // saved logins behind a $VAR/ folder (GH_CONFIG_DIR, DOCKER_CONFIG, REGISTRY_AUTH_FILE's folder)
+    ['shellcheck ${GH_CONFIG_DIR}/hosts.yml', SECRET],
+    ['shellcheck $GH_CONFIG_DIR/hosts.yaml', SECRET],
+    ['bats $DOCKER_CONFIG/config.json', SECRET],
+    ['shellcheck $D/auth.json', SECRET],
+    ['git log --stdin < $GH_CONFIG_DIR/hosts.yml', SECRET],
+    // a secret opened on another fd and duplicated onto stdin (shellcheck and bats name the secret file the
+    // fd was opened on; bash and git name the duplicated descriptor)
+    ['bash -n 3<.env <&3', 'file descriptor'],
+    ['shellcheck - 3<.env <&3', SECRET],
+    ['bats 3<~/.ssh/id_rsa <&3', SECRET],
+    ['git log --stdin 3<~/.config/gh/hosts.yml <&3', 'file descriptor'],
+    ['git log --stdin 3<.env <&3', 'file descriptor'],
+    ['bash -n 3<.env <&3-', 'file descriptor'],
+    ['shellcheck - 3<.env <&3-', SECRET],
+    ['bats 3<.env 0<&3-', SECRET],
+    ['git log --stdin 3<.env <&3-', 'file descriptor'],
+    // a later numbered input redirection hides the real stdin from the reader
+    ['bash -n <.env 4<x.sh', SECRET],
+    ['bash -n 0<.env 4<x.sh', SECRET],
+    ['shellcheck - <.env 4<x.sh', SECRET],
+    ['bats <~/.ssh/id_rsa 4<x.bats', SECRET],
+    ['git log --stdin <.env 4<x.sh', SECRET],
+    ['shellcheck - 3<.env <&3 4</dev/null', SECRET],
+    ['bash -n 3<x.sh <&3 4</dev/null', 'file descriptor'],
+    ['git log --stdin 3<x.sh <&3 4</dev/null', 'file descriptor'],
+    // a later named-fd input redirection opens a new fd, so stdin stays the earlier `<`
+    ['shellcheck - <.env {fd}<x.sh', SECRET],
+    ['git log --stdin <.env {fd}<x.sh', SECRET],
+    ['shellcheck - <.env {fd}<>x.sh', SECRET],
+    ['git log --stdin <.env {fd}<&3', SECRET],
+    ['shellcheck - 3<.env <&3 {fd}</dev/null', SECRET],
+    ['git log --stdin 3<x.sh <&3 {fd}</dev/null', 'file descriptor'],
+);
+allowed.push(
+    'shellcheck openaudible-autoupdate.sh tests/e2e/run.sh tests/e2e/in-container.sh',
+    'shellcheck -x -s bash --severity=warning tests/e2e/run.sh',
+    'shellcheck - < tests/e2e/run.sh',
+    'shellcheck - 0< tests/e2e/run.sh 4</dev/null',
+    'shellcheck - < tests/e2e/run.sh {fd}</dev/null',
+    'shellcheck x.sh; ls {fd}</dev/null',
+    'git log --stdin < revs.txt {fd}<x.sh',
+    // a glob that ends in a literal .sh, .bash or .bats cannot match a secret file
+    'shellcheck tests/*.sh tests/unit/*.bash tests/unit/?elpers.bash',
+    'shellcheck $CLAUDE_PROJECT_DIR/openaudible-autoupdate.sh',
+    'bats tests/unit/*.bats tests/unit/doc-line-refs.bats',
+    "bats -f 'install.*' --filter-tags 'slow*' tests/unit",
+    'bats --filter=install.* tests/unit',
+    'bats -o /tmp/bats-out -j 2 tests/unit',
+    'bash -n tests/e2e/run.sh',
+    'sh -n tests/e2e/in-container.sh',
+    // names that only look like secret files
+    'shellcheck environment.sh key.sh id_rsa.pub.sh .envrc',
+    'bash -n .envrc',
+    'bats tests/unit/env.bats',
+    // under -c the next word is $0, not a file the shell reads
+    "bash -c 'echo hi' .env",
+    // options before -c (also those taking a value) still leave -c leading
+    'bash -x -c true .env',
+    'bash -o posix -c true .env',
+    'bash -O extglob -c true .env',
+    'bash --rcfile /dev/null -c true .env',
+    // only an option's =VALUE is split off; this is a file named x=.env
+    'shellcheck x=.env',
+    // a revision list is not a secret file
+    'git log --stdin < revs.txt',
+    'git log --oneline -1 < /dev/null',
+);
+
 for (const command of allowed) {
     test(`allows: ${command.replace(/\n/g, '\\n')}`, () => {
         const r = run(command);
@@ -2232,4 +2383,44 @@ test('wait: only -p takes a name, and a missing one reads as empty', () => {
     assert.deepEqual(assignedNames('wait', ['-n', '-f']), []);
     assert.deepEqual(assignedNames('wait', ['-fnp', 'job']), ['job']);
     assert.deepEqual(assignedNames('wait', ['-p']), ['']);
+});
+
+// Every `Bash(PREFIX:*)` rule in .claude/settings.json runs with no prompt.
+// One that prints the files it is given must be refused on each secret file
+// shape, so a newly pre-approved checker cannot reopen #297. A prefix that
+// prints only names, or only what git already holds, is listed with why.
+const PRINTS_NO_FILE_CONTENT = new Map([
+    ['git status', 'prints file names and states only'],
+    ['git log', 'prints only what is committed; a secret file on stdin (`--stdin <.env`) is refused above'],
+    ['git show', 'prints only what is committed or staged, as git log'],
+    ['git diff', 'refuses a path outside the checkout; inside it prints only what git tracks or a tracked file\'s change'],
+]);
+
+test('every pre-approved Bash prefix is refused on a secret file, or listed as printing no file content', () => {
+    const settingsFile = fileURLToPath(new URL('../../settings.json', import.meta.url));
+    const { allow } = JSON.parse(readFileSync(settingsFile, 'utf8')).permissions;
+    const prefixes = allow.map((r) => /^Bash\((.+):\*\)$/.exec(r)?.[1]).filter(Boolean);
+    assert.ok(prefixes.includes('shellcheck') && prefixes.includes('bash -n') && prefixes.includes('bats'), `prefixes read: ${prefixes}`);
+    for (const prefix of PRINTS_NO_FILE_CONTENT.keys()) {
+        assert.ok(prefixes.includes(prefix), `${prefix} is listed but no longer pre-approved; drop it from the list`);
+    }
+    for (const prefix of prefixes) {
+        if (PRINTS_NO_FILE_CONTENT.has(prefix)) continue;
+        for (const file of ['.env', '.env.local', '.netrc', 'server.pem', 'tls/server.key', '~/.ssh/id_ed25519', '~/.config/gh/hosts.yml']) {
+            const r = run(`${prefix} ${file}`);
+            assert.equal(r.status, 2, `\`${prefix} ${file}\` is pre-approved and was not refused: ${r.stderr}`);
+        }
+        const dup = run(`${prefix} 3<.env <&3`);
+        assert.equal(dup.status, 2, `\`${prefix} 3<.env <&3\` is pre-approved and was not refused: ${dup.stderr}`);
+        const move = run(`${prefix} 3<.env <&3-`);
+        assert.equal(move.status, 2, `\`${prefix} 3<.env <&3-\` is pre-approved and was not refused: ${move.stderr}`);
+        const hidden = run(`${prefix} <.env 4<x.sh`);
+        assert.equal(hidden.status, 2, `\`${prefix} <.env 4<x.sh\` is pre-approved and was not refused: ${hidden.stderr}`);
+        const later = run(`${prefix} 3<.env <&3 4</dev/null`);
+        assert.equal(later.status, 2, `\`${prefix} 3<.env <&3 4</dev/null\` is pre-approved and was not refused: ${later.stderr}`);
+        const named = run(`${prefix} <.env {fd}<x.sh`);
+        assert.equal(named.status, 2, `\`${prefix} <.env {fd}<x.sh\` is pre-approved and was not refused: ${named.stderr}`);
+        const stdin = run(`${prefix} < .env`);
+        assert.equal(stdin.status, 2, `\`${prefix} < .env\` is pre-approved and was not refused: ${stdin.stderr}`);
+    }
 });
