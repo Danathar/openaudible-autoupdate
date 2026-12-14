@@ -1404,6 +1404,58 @@ function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
 }
 
 /**
+ * The target of every input redirection (`<`, `<&`, `<>`) in a command line
+ * that holds one with an fd number (`4<x.sh`, `0<.env`, `3<>f`, `4<&3`), or
+ * null when it holds none. The reader keeps only the last input redirection of
+ * a segment and drops its fd number, so in `bash -n <.env 4<x.sh` it reports
+ * `x.sh` as stdin while bash reads `.env` there, and in `3<.env <&3 4</dev/null`
+ * the `<&3` is not seen. With an fd number in the line, every target is checked
+ * as a stdin word. Substitution bodies are left out: each is checked on its own.
+ * A quote mark is dropped from a target, which only refuses more.
+ */
+function numberedInputTargets(command) {
+    const targets = [];
+    let numbered = false;
+    walkExpanded(command, (text, i, inDouble) => {
+        const c = text[i];
+        if ((c === '$' || (!inDouble && (c === '<' || c === '>'))) && text[i + 1] === '(') return closeParen(text, i + 2);
+        if (c === '`') {
+            const end = text.indexOf('`', i + 1);
+            return end === -1 ? text.length : end + 1;
+        }
+        if (inDouble || c !== '<') return undefined;
+        let d = i;
+        while (d > 0 && /\d/.test(text[d - 1])) d--;
+        if (d < i && (d === 0 || ' \t\n;&|()'.includes(text[d - 1]))) numbered = true;
+        let j = i + (text[i + 1] === '&' || text[i + 1] === '>' ? 2 : 1);
+        while (text[j] === ' ' || text[j] === '\t') j++;
+        let word = '';
+        let quote = null;
+        for (; j < text.length; j++) {
+            const ch = text[j];
+            if (quote !== null) {
+                if (ch === quote) quote = null;
+                else word += ch;
+            } else if (ch === '"' || ch === "'") quote = ch;
+            else if (' \t\n;&|()<>'.includes(ch)) break;
+            else word += ch;
+        }
+        if (word !== '') targets.push(word);
+        return j;
+    });
+    return numbered ? targets : null;
+}
+
+/** checkSecretFileRead() on each input target numberedInputTargets() found for the segment, as a stdin word. */
+function checkSecretInputs(what, inputs, endings) {
+    for (const target of inputs ?? []) {
+        const secret = checkSecretFileRead(what, [], target, endings);
+        if (secret) return secret;
+    }
+    return null;
+}
+
+/**
  * A here-string or here-document body is the checker's stdin, and bash expands
  * it first: `shellcheck - <<< "$(<.env)"` feeds the secret file to the checker,
  * which quotes its lines. Checks each substitution in that text the way the
@@ -1897,7 +1949,7 @@ function checkUnlistedProgram(w, inlineEnv, state) {
 
 function checkSegment(words, state) {
     spend();
-    const { pipedFrom, stdinFrom, hereString, heredocBody } = words;
+    const { pipedFrom, stdinFrom, hereString, heredocBody, inputs } = words;
     let w = words.slice();
     const inlineEnv = {};
     // Set once the segment runs through xargs: xargs appends words it reads at
@@ -1957,6 +2009,7 @@ function checkSegment(words, state) {
                 stdinFrom,
                 hereString,
                 heredocBody,
+                inputs,
             });
             const r = checkSegment(again, state);
             if (r) {
@@ -2259,6 +2312,12 @@ function checkSegment(words, state) {
             const secret = checkSecretFileRead('git', [], stdinFrom);
             if (secret) return secret;
         }
+        // `git log --stdin <.env 4<x.sh`: the reader reports the last input redirection only.
+        for (const target of inputs ?? []) {
+            if (!args.includes('--stdin') && !namesSecretFile(target) && !DUP_FD.test(target)) continue;
+            const secret = checkSecretFileRead('git', [], target);
+            if (secret) return secret;
+        }
         if (args.includes('--stdin')) {
             const secret = checkSecretStdinText('git', hereString, heredocBody);
             if (secret) return secret;
@@ -2305,12 +2364,13 @@ function checkSegment(words, state) {
     if (cmd === 'bats') {
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
-        const textSecret = checkSecretStdinText(cmd, hereString, heredocBody);
+        const textSecret = checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:bats|bash|sh)$/);
         if (textSecret) return textSecret;
         return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:bats|bash|sh)$/, batsTextValues(args));
     }
     if (cmd === 'shellcheck') {
-        return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/);
+        return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
+            checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/);
     }
     if (SHELLS.has(cmd)) {
         // `bash -n` is pre-approved in .claude/settings.json because -n parses a
@@ -2353,7 +2413,8 @@ function checkSegment(words, state) {
         // Without -c the shell reads its script from an operand or stdin, and
         // prints the lines it cannot parse, under `bash -n` with no prompt.
         // The stdin word is refused when bash expands it (`bash -n < .e*`).
-        const secret = checkSecretFileRead(cmd, args, stdinFrom) ?? checkSecretStdinText(cmd, hereString, heredocBody);
+        const secret = checkSecretFileRead(cmd, args, stdinFrom) ?? checkSecretStdinText(cmd, hereString, heredocBody) ??
+            checkSecretInputs(cmd, inputs);
         if (secret) return secret;
         // `bash -n file` only parses the file; any other shell invocation runs it.
         const syntaxOnly = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
@@ -2597,7 +2658,9 @@ export function checkCommand(command, state = {}) {
             }
         }
     }
+    const inputs = numberedInputTargets(command);
     for (const words of tokenize(command)) {
+        if (inputs !== null) words.inputs = inputs;
         const r = checkSegment(words, state);
         if (r) return r;
     }

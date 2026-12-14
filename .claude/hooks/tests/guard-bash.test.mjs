@@ -1907,11 +1907,21 @@ blocked.push(
     ['shellcheck - 3<.env <&3-', 'file descriptor'],
     ['bats 3<.env 0<&3-', 'file descriptor'],
     ['git log --stdin 3<.env <&3-', 'file descriptor'],
+    // a later numbered input redirection hides the real stdin from the reader
+    ['bash -n <.env 4<x.sh', SECRET],
+    ['bash -n 0<.env 4<x.sh', SECRET],
+    ['shellcheck - <.env 4<x.sh', SECRET],
+    ['bats <~/.ssh/id_rsa 4<x.bats', SECRET],
+    ['git log --stdin <.env 4<x.sh', SECRET],
+    ['shellcheck - 3<.env <&3 4</dev/null', SECRET],
+    ['bash -n 3<x.sh <&3 4</dev/null', 'file descriptor'],
+    ['git log --stdin 3<x.sh <&3 4</dev/null', 'file descriptor'],
 );
 allowed.push(
     'shellcheck openaudible-autoupdate.sh tests/e2e/run.sh tests/e2e/in-container.sh',
     'shellcheck -x -s bash --severity=warning tests/e2e/run.sh',
     'shellcheck - < tests/e2e/run.sh',
+    'shellcheck - 0< tests/e2e/run.sh 4</dev/null',
     // a glob that ends in a literal .sh, .bash or .bats cannot match a secret file
     'shellcheck tests/*.sh tests/unit/*.bash tests/unit/?elpers.bash',
     'shellcheck $CLAUDE_PROJECT_DIR/openaudible-autoupdate.sh',
@@ -2393,6 +2403,10 @@ test('every pre-approved Bash prefix is refused on a secret file, or listed as p
         assert.equal(dup.status, 2, `\`${prefix} 3<.env <&3\` is pre-approved and was not refused: ${dup.stderr}`);
         const move = run(`${prefix} 3<.env <&3-`);
         assert.equal(move.status, 2, `\`${prefix} 3<.env <&3-\` is pre-approved and was not refused: ${move.stderr}`);
+        const hidden = run(`${prefix} <.env 4<x.sh`);
+        assert.equal(hidden.status, 2, `\`${prefix} <.env 4<x.sh\` is pre-approved and was not refused: ${hidden.stderr}`);
+        const later = run(`${prefix} 3<.env <&3 4</dev/null`);
+        assert.equal(later.status, 2, `\`${prefix} 3<.env <&3 4</dev/null\` is pre-approved and was not refused: ${later.stderr}`);
         const stdin = run(`${prefix} < .env`);
         assert.equal(stdin.status, 2, `\`${prefix} < .env\` is pre-approved and was not refused: ${stdin.stderr}`);
     }
