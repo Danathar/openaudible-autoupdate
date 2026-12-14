@@ -1308,8 +1308,8 @@ function batsUpdaterArg(args) {
 const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
 const SECRET_PATH = /(?:^|\/)(?:gh\/hosts\.ya?ml|\.docker\/config\.json|containers\/auth\.json)$/i;
 
-// A stdin target that is a number: `<&3` (or a file named 3); fd 0 is stdin itself.
-const DUP_FD = /^(?!0+$)\d+$/;
+// A stdin target that is a number: `<&3` or the fd move `<&3-` (or a file named 3); fd 0 is stdin itself.
+const DUP_FD = /^(?!0+-?$)\d+-?$/;
 const VARIABLE_LOGIN = /^(?:hosts\.ya?ml|config\.json|auth\.json)$/i;
 
 /** Whether a word names a secret file, also with a trailing `*`. */

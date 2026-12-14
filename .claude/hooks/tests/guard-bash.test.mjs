@@ -1903,6 +1903,10 @@ blocked.push(
     ['bats 3<~/.ssh/id_rsa <&3', 'file descriptor'],
     ['git log --stdin 3<~/.config/gh/hosts.yml <&3', 'file descriptor'],
     ['git log --stdin 3<.env <&3', 'file descriptor'],
+    ['bash -n 3<.env <&3-', 'file descriptor'],
+    ['shellcheck - 3<.env <&3-', 'file descriptor'],
+    ['bats 3<.env 0<&3-', 'file descriptor'],
+    ['git log --stdin 3<.env <&3-', 'file descriptor'],
 );
 allowed.push(
     'shellcheck openaudible-autoupdate.sh tests/e2e/run.sh tests/e2e/in-container.sh',
@@ -2387,6 +2391,8 @@ test('every pre-approved Bash prefix is refused on a secret file, or listed as p
         }
         const dup = run(`${prefix} 3<.env <&3`);
         assert.equal(dup.status, 2, `\`${prefix} 3<.env <&3\` is pre-approved and was not refused: ${dup.stderr}`);
+        const move = run(`${prefix} 3<.env <&3-`);
+        assert.equal(move.status, 2, `\`${prefix} 3<.env <&3-\` is pre-approved and was not refused: ${move.stderr}`);
         const stdin = run(`${prefix} < .env`);
         assert.equal(stdin.status, 2, `\`${prefix} < .env\` is pre-approved and was not refused: ${stdin.stderr}`);
     }
