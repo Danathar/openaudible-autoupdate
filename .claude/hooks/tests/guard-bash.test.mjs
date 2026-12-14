@@ -65,6 +65,8 @@ const allowed = [
     'echo "$HOME" && git status',
     // an eval that changes no directory and no variable git reads leaves the git after it alone
     "eval 'echo hi'; git log -1",
+    // eval runs its text in this shell, so what it exports holds for the commands after it
+    "eval 'export GH_REPO=Danathar/openaudible-autoupdate'; gh issue comment 4 --body ok",
     'echo "$HOME"',
     // mentioning a declaration is not running one
     'git commit -m "docs: explain declare -n and HOME"',
@@ -304,6 +306,7 @@ const allowed = [
     'PATH=${CLAUDE_PROJECT_DIR}/tests/stubs:$PATH ./openaudible-autoupdate.sh',
     `env PATH=${PROJECT}/tests/stubs:$PATH bash ./openaudible-autoupdate.sh`,
     `export PATH=${PROJECT}/tests/stubs:$PATH; ./openaudible-autoupdate.sh`,
+    `eval 'export PATH=${PROJECT}/tests/stubs:$PATH'; ./openaudible-autoupdate.sh`,
     `bash -c 'PATH=${PROJECT}/tests/stubs:$PATH ./openaudible-autoupdate.sh'`,
     `PATH=${PROJECT}/tests/stubs:$PATH timeout 30 ./openaudible-autoupdate.sh`,
     `PATH=${PROJECT}/tests/stubs:$PATH bats openaudible-autoupdate.sh`,
@@ -823,6 +826,10 @@ const blocked = [
     ["eval cd /tmp; git log -1", 'may move the shell out of this checkout'],
     ["eval 'export PATH=/tmp/x'; git log -1", 'changes PATH before git'],
     ["eval 'PATH=/tmp/x'; git log -1", 'changes PATH before git'],
+    ["eval 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url'; git push origin main", 'redirect'],
+    ["eval 'export GH_REPO=someone/other'; gh issue create --title t", 'someone/other'],
+    // a PATH written before eval holds only for eval itself, so the stubs it names do not cover a later run
+    [`PATH=${PROJECT}/tests/stubs:$PATH eval true; ./openaudible-autoupdate.sh`, 'sudo dnf install'],
     // the real path is read before the string runs, so a link the same string makes is followed out
     ['ln -s / t && cd t && git diff -- x .env', 'may move the shell out of this checkout'],
     ['ln -s /tmp t; cd t; git diff -- x .env', 'may move the shell out of this checkout'],
