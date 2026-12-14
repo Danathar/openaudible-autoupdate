@@ -1921,7 +1921,7 @@ blocked.push(
     ['shellcheck - <.env {fd}<x.sh', SECRET],
     ['git log --stdin <.env {fd}<x.sh', SECRET],
     ['shellcheck - <.env {fd}<>x.sh', SECRET],
-    ['git log --stdin <.env {fd}<&3', SECRET],
+    ['git log --stdin <.env {fd}<>x.sh', SECRET],
     ['shellcheck - 3<.env <&3 {fd}</dev/null', SECRET],
     ['git log --stdin 3<x.sh <&3 {fd}</dev/null', 'file descriptor'],
 );
