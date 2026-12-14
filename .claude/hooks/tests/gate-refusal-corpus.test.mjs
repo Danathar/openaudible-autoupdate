@@ -36,7 +36,6 @@ const corpus = JSON.parse(raw.toString('utf8'));
 const KNOWN_GAPS = new Set([
     'redirect-write',
     'redirect-write-before-command',
-    'stdin-redirect',
     'brace-expansion',
     'brace-expansion-flag',
     'command-substitution',

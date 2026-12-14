@@ -51,6 +51,7 @@ const CLASS_KEYWORDS = {
     'named repository': ['--git-dir'],
     'option that reads a file': ['--shallow-file'],
     'plain-file read': ['plain file'],
+    'redirection': ['stdin redirection', 'git log --stdin <.env'],
     'shell expansion': ["$'...'", 'tilde'],
     'unlisted program': ['setarch'],
     'wrapper': ['wrapper'],
