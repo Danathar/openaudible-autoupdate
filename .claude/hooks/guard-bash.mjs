@@ -1362,6 +1362,14 @@ function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
         if (forms === null || forms.length >= MAX_BRACE_FORMS) {
             return block(`Blocked: \`${what} ${word}\` has more brace forms than this hook reads.`);
         }
+        // The reader turns a process substitution `<(cmd)` into this word and checks its body alone,
+        // so what the checker reads through it (`shellcheck <(<.env)`) is not seen here.
+        if (word === '/dev/fd/N') {
+            return block(
+                `Blocked: \`${what}\` reading a process substitution, whose output bash feeds to ${what}; it may ` +
+                    `come from a file that can hold secrets, and ${what} prints lines of its input. Name each file.`
+            );
+        }
         if (ends !== undefined && (expandsUnseen(word, ends) || forms.some((f) => expandsUnseen(f, ends)))) {
             return block(
                 `Blocked: \`${what}\` reading \`${word}\`, a word bash expands before ${what} reads it ($VAR, $(...), ` +

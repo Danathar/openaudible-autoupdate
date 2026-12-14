@@ -1830,6 +1830,9 @@ blocked.push(
     ]),
     ['shellcheck --rcfile=.env openaudible-autoupdate.sh', SECRET],
     ['shellcheck - < .env', SECRET],
+    // a process substitution is the checker's input, produced by a command this check does not read
+    ...['shellcheck <(<.env)', 'shellcheck <(cat .env)', 'bats <(cat .env)', 'bash -n <(cat ~/.ssh/id_ed25519)',
+        'git log --stdin < <(<.env)', 'shellcheck - < <(cat .env)'].map((cmd) => [cmd, 'a process substitution']),
     // a here-string or here-document is the checker's stdin, expanded by bash first
     ['shellcheck - <<< "$(<.env)"', SECRET],
     ['bash -n <<< "$(<.env)"', SECRET],
