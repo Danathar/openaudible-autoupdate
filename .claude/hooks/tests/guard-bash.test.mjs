@@ -1897,15 +1897,16 @@ blocked.push(
     ['bats $DOCKER_CONFIG/config.json', SECRET],
     ['shellcheck $D/auth.json', SECRET],
     ['git log --stdin < $GH_CONFIG_DIR/hosts.yml', SECRET],
-    // a secret opened on another fd and duplicated onto stdin
+    // a secret opened on another fd and duplicated onto stdin (shellcheck and bats name the secret file the
+    // fd was opened on; bash and git name the duplicated descriptor)
     ['bash -n 3<.env <&3', 'file descriptor'],
-    ['shellcheck - 3<.env <&3', 'file descriptor'],
-    ['bats 3<~/.ssh/id_rsa <&3', 'file descriptor'],
+    ['shellcheck - 3<.env <&3', SECRET],
+    ['bats 3<~/.ssh/id_rsa <&3', SECRET],
     ['git log --stdin 3<~/.config/gh/hosts.yml <&3', 'file descriptor'],
     ['git log --stdin 3<.env <&3', 'file descriptor'],
     ['bash -n 3<.env <&3-', 'file descriptor'],
-    ['shellcheck - 3<.env <&3-', 'file descriptor'],
-    ['bats 3<.env 0<&3-', 'file descriptor'],
+    ['shellcheck - 3<.env <&3-', SECRET],
+    ['bats 3<.env 0<&3-', SECRET],
     ['git log --stdin 3<.env <&3-', 'file descriptor'],
     // a later numbered input redirection hides the real stdin from the reader
     ['bash -n <.env 4<x.sh', SECRET],
