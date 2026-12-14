@@ -1817,7 +1817,7 @@ const EXPANDS = 'a word bash expands before';
 blocked.push(
     ...[
         '.env', 'sub/.env.local', '.netrc', 'tls/server.pem', 'server.key', 'signing.priv', '~/.ssh/id_rsa',
-        '~/.ssh/id_ed25519', '~/.config/gh/hosts.yml', '~/.docker/config.json', '~/.config/containers/auth.json',
+        '~/.ssh/id_ed25519', '~/.ssh/id_ed25519_sk', '~/.ssh/id_ecdsa_sk', '~/.config/gh/hosts.yml', '~/.docker/config.json', '~/.config/containers/auth.json',
         "'.env*'", '{README.md,.env}',
     ].flatMap((name) => [
         [`shellcheck ${name}`, SECRET],
@@ -1830,6 +1830,15 @@ blocked.push(
     ]),
     ['shellcheck --rcfile=.env openaudible-autoupdate.sh', SECRET],
     ['shellcheck - < .env', SECRET],
+    // a here-string or here-document is the checker's stdin, expanded by bash first
+    ['shellcheck - <<< "$(<.env)"', SECRET],
+    ['bash -n <<< "$(<.env)"', SECRET],
+    ['git log --stdin <<< $(<~/.config/gh/hosts.yml)', EXPANDS],
+    ['git log --stdin <<< "$(<~/.config/gh/hosts.yml)"', SECRET],
+    ['shellcheck - <<< "$(cat .env)"', SECRET],
+    ['shellcheck - <<< "$(<$F)"', EXPANDS],
+    ['bats <<< "$(<.env)"', SECRET],
+    ['shellcheck - <<EOF\n$(<.env)\nEOF', SECRET],
     ['shellcheck $HOME/.ssh/id_rsa', SECRET],
     ['bats --setup-suite-file=.env tests/unit', SECRET],
     ['bats -F./.env tests/unit', SECRET],

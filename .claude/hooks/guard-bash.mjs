@@ -1305,7 +1305,7 @@ function batsUpdaterArg(args) {
 // The file shapes that hold secrets, matched on the last part of the path:
 // .env files, .netrc, keys, SSH private keys, and the saved logins of gh,
 // docker and podman (`gh/hosts.yml`, `.docker/config.json`, `containers/auth.json`).
-const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519))$/i;
+const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
 const SECRET_PATH = /(?:^|\/)(?:gh\/hosts\.ya?ml|\.docker\/config\.json|containers\/auth\.json)$/i;
 
 /** Whether a word names a secret file, also with a trailing `*`. */
@@ -1374,6 +1374,36 @@ function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
                 `Blocked: \`${what}\` reading \`${word}\`, a file that can hold secrets (.env, .netrc, keys, a saved ` +
                     `login); ${what} prints lines of the files it reads. Leave that file out.`
             );
+        }
+    }
+    return null;
+}
+
+/**
+ * A here-string or here-document body is the checker's stdin, and bash expands
+ * it first: `shellcheck - <<< "$(<.env)"` feeds the secret file to the checker,
+ * which quotes its lines. Checks each substitution in that text the way the
+ * `<` word is checked: a secret file or a word bash expands as its `<` file,
+ * and a secret file named as any word of the substitution (`$(cat .env)`).
+ */
+function checkSecretStdinText(what, ...texts) {
+    for (const text of texts) {
+        if (text === undefined || text === '') continue;
+        // The reader keeps no text for an unquoted substitution (`<<< $(<.env)` reads as `$()`),
+        // so what it expands to cannot be checked; a quoted one keeps its text.
+        if (text.includes('$()')) {
+            return block(
+                `Blocked: \`${what}\` reading a here-string with an unquoted substitution, a word bash expands before ` +
+                    `${what} reads it; it may name a file that can hold secrets, and ${what} prints lines of its input. ` +
+                    'Quote the here-string or name each file.'
+            );
+        }
+        for (const sub of extractSubstitutions(text)) {
+            spend();
+            for (const seg of tokenize(sub)) {
+                const secret = checkSecretFileRead(what, [...seg], seg.stdinFrom);
+                if (secret) return secret;
+            }
         }
     }
     return null;
@@ -2199,6 +2229,10 @@ function checkSegment(words, state) {
             const secret = checkSecretFileRead('git', [], stdinFrom);
             if (secret) return secret;
         }
+        if (args.includes('--stdin')) {
+            const secret = checkSecretStdinText('git', hereString, heredocBody);
+            if (secret) return secret;
+        }
         const gitMoved = gitDirectoryLeaves(args, changedBefore);
         if (gitMoved !== null) {
             return block(
@@ -2241,9 +2275,13 @@ function checkSegment(words, state) {
     if (cmd === 'bats') {
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
+        const textSecret = checkSecretStdinText(cmd, hereString, heredocBody);
+        if (textSecret) return textSecret;
         return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:bats|bash|sh)$/, batsTextValues(args));
     }
-    if (cmd === 'shellcheck') return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/);
+    if (cmd === 'shellcheck') {
+        return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/);
+    }
     if (SHELLS.has(cmd)) {
         // `bash -n` is pre-approved in .claude/settings.json because -n parses a
         // script without running it, but a later `+n` or `+o noexec` turns -n off
@@ -2285,7 +2323,7 @@ function checkSegment(words, state) {
         // Without -c the shell reads its script from an operand or stdin, and
         // prints the lines it cannot parse, under `bash -n` with no prompt.
         // The stdin word is refused when bash expands it (`bash -n < .e*`).
-        const secret = checkSecretFileRead(cmd, args, stdinFrom);
+        const secret = checkSecretFileRead(cmd, args, stdinFrom) ?? checkSecretStdinText(cmd, hereString, heredocBody);
         if (secret) return secret;
         // `bash -n file` only parses the file; any other shell invocation runs it.
         const syntaxOnly = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
