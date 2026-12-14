@@ -1384,7 +1384,8 @@ function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
  * it first: `shellcheck - <<< "$(<.env)"` feeds the secret file to the checker,
  * which quotes its lines. Checks each substitution in that text the way the
  * `<` word is checked: a secret file or a word bash expands as its `<` file,
- * and a secret file named as any word of the substitution (`$(cat .env)`).
+ * and a secret file or a word bash expands as any word of the substitution
+ * (`$(cat .env)`, `$(cat .e*)`, `$(cat $F)`), also in nested substitutions.
  */
 function checkSecretStdinText(what, ...texts) {
     for (const text of texts) {
@@ -1401,9 +1402,13 @@ function checkSecretStdinText(what, ...texts) {
         for (const sub of extractSubstitutions(text)) {
             spend();
             for (const seg of tokenize(sub)) {
-                const secret = checkSecretFileRead(what, [...seg], seg.stdinFrom);
+                // Endings are given so a `$VAR` or glob among the arguments (`$(cat .e*)`) is refused too.
+                const secret = checkSecretFileRead(what, [...seg], seg.stdinFrom, /\.(?:sh|bash|bats)$/);
                 if (secret) return secret;
             }
+            // extractSubstitutions leaves nested substitutions to the caller.
+            const nested = checkSecretStdinText(what, sub);
+            if (nested) return nested;
         }
     }
     return null;
@@ -1421,6 +1426,7 @@ function batsTextValues(args) {
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--') break;
         if (BATS_TEXT_OPTIONS.has(args[i])) skip.add(++i);
+        else if (/^--[^=]+=/.test(args[i]) && BATS_TEXT_OPTIONS.has(args[i].slice(0, args[i].indexOf('=')))) skip.add(i);
     }
     return skip;
 }
