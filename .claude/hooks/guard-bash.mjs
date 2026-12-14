@@ -1308,10 +1308,18 @@ function batsUpdaterArg(args) {
 const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
 const SECRET_PATH = /(?:^|\/)(?:gh\/hosts\.ya?ml|\.docker\/config\.json|containers\/auth\.json)$/i;
 
+// A stdin target that is a number: `<&3` (or a file named 3); fd 0 is stdin itself.
+const DUP_FD = /^(?!0+$)\d+$/;
+const VARIABLE_LOGIN = /^(?:hosts\.ya?ml|config\.json|auth\.json)$/i;
+
 /** Whether a word names a secret file, also with a trailing `*`. */
 function namesSecretFile(word) {
     const path = String(word).replace(/\*+$/, '');
-    return SECRET_FILE.test(basename(path)) || SECRET_PATH.test(path);
+    // `$GH_CONFIG_DIR/hosts.yml`, `${DOCKER_CONFIG}/config.json`: the variable may be the
+    // gh, docker or podman folder, so those login names are refused behind a `$VAR/` folder.
+    const afterVar = VARIABLE_FOLDER.test(path) ? path.replace(VARIABLE_FOLDER, '') : null;
+    return SECRET_FILE.test(basename(path)) || SECRET_PATH.test(path) ||
+        (afterVar !== null && VARIABLE_LOGIN.test(afterVar));
 }
 
 // A leading `$VAR/` or `${VAR}/` folder (`$CLAUDE_PROJECT_DIR/tests/unit`):
@@ -1344,6 +1352,14 @@ function expandsUnseen(word, endings) {
  * names the arguments that are not files (a bats `-f REGEX`).
  */
 function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
+    // The reader keeps only the last input redirection, so `3<.env <&3` leaves stdinFrom '3' and
+    // the file opened on fd 3 is not seen: any duplication of another fd onto stdin is refused.
+    if (stdinFrom !== undefined && DUP_FD.test(stdinFrom)) {
+        return block(
+            `Blocked: \`${what}\` reading its input from \`<&${stdinFrom}\`, a file descriptor opened on a file this hook ` +
+                `cannot see (\`${stdinFrom}<.env <&${stdinFrom}\`); ${what} prints lines of its input. Redirect the file itself.`
+        );
+    }
     const words = [];
     for (let i = 0; i < args.length; i++) {
         const a = args[i];
@@ -2239,7 +2255,7 @@ function checkSegment(words, state) {
         // `git log --stdin <.env` quotes each line it cannot read as a revision
         // (`fatal: bad revision 'TOKEN=...'`), so no git reads a secret file on stdin.
         // With --stdin a word bash expands (`< $F`) is refused as well.
-        if (stdinFrom !== undefined && (args.includes('--stdin') || namesSecretFile(stdinFrom))) {
+        if (stdinFrom !== undefined && (args.includes('--stdin') || namesSecretFile(stdinFrom) || DUP_FD.test(stdinFrom))) {
             const secret = checkSecretFileRead('git', [], stdinFrom);
             if (secret) return secret;
         }

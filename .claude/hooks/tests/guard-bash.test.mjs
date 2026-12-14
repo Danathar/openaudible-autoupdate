@@ -1891,6 +1891,18 @@ blocked.push(
     ['git log --stdin < .e*', EXPANDS],
     ['git rev-list --stdin < ~/.netrc', SECRET],
     ['git status < .env', SECRET],
+    // saved logins behind a $VAR/ folder (GH_CONFIG_DIR, DOCKER_CONFIG, REGISTRY_AUTH_FILE's folder)
+    ['shellcheck ${GH_CONFIG_DIR}/hosts.yml', SECRET],
+    ['shellcheck $GH_CONFIG_DIR/hosts.yaml', SECRET],
+    ['bats $DOCKER_CONFIG/config.json', SECRET],
+    ['shellcheck $D/auth.json', SECRET],
+    ['git log --stdin < $GH_CONFIG_DIR/hosts.yml', SECRET],
+    // a secret opened on another fd and duplicated onto stdin
+    ['bash -n 3<.env <&3', 'file descriptor'],
+    ['shellcheck - 3<.env <&3', 'file descriptor'],
+    ['bats 3<~/.ssh/id_rsa <&3', 'file descriptor'],
+    ['git log --stdin 3<~/.config/gh/hosts.yml <&3', 'file descriptor'],
+    ['git log --stdin 3<.env <&3', 'file descriptor'],
 );
 allowed.push(
     'shellcheck openaudible-autoupdate.sh tests/e2e/run.sh tests/e2e/in-container.sh',
@@ -2373,6 +2385,8 @@ test('every pre-approved Bash prefix is refused on a secret file, or listed as p
             const r = run(`${prefix} ${file}`);
             assert.equal(r.status, 2, `\`${prefix} ${file}\` is pre-approved and was not refused: ${r.stderr}`);
         }
+        const dup = run(`${prefix} 3<.env <&3`);
+        assert.equal(dup.status, 2, `\`${prefix} 3<.env <&3\` is pre-approved and was not refused: ${dup.stderr}`);
         const stdin = run(`${prefix} < .env`);
         assert.equal(stdin.status, 2, `\`${prefix} < .env\` is pre-approved and was not refused: ${stdin.stderr}`);
     }
