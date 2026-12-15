@@ -829,7 +829,7 @@ const blocked = [
     ["eval 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url'; git push origin main", 'redirect'],
     ["eval 'export GH_REPO=someone/other'; gh issue create --title t", 'someone/other'],
     // a PATH written before eval holds only for eval itself, so the stubs it names do not cover a later run
-    [`PATH=${PROJECT}/tests/stubs:$PATH eval true; ./openaudible-autoupdate.sh`, 'sudo dnf install'],
+    [`PATH=${PROJECT}/tests/stubs:$PATH eval true; ./openaudible-autoupdate.sh`, 'would execute'],
     // the real path is read before the string runs, so a link the same string makes is followed out
     ['ln -s / t && cd t && git diff -- x .env', 'may move the shell out of this checkout'],
     ['ln -s /tmp t; cd t; git diff -- x .env', 'may move the shell out of this checkout'],
