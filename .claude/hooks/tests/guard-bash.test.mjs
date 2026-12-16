@@ -1825,15 +1825,18 @@ blocked.push(
     ...[
         '.env', 'sub/.env.local', '.netrc', 'tls/server.pem', 'server.key', 'signing.priv', '~/.ssh/id_rsa',
         '~/.ssh/id_ed25519', '~/.ssh/id_ed25519_sk', '~/.ssh/id_ecdsa_sk', '~/.config/gh/hosts.yml', '~/.docker/config.json', '~/.config/containers/auth.json',
+        // home-folder credential stores of npm, AWS, kubectl and Google Cloud
+        '~/.npmrc', '~/.aws/credentials', '$HOME/.aws/credentials', '~/.kube/config',
+        '~/.config/gcloud/application_default_credentials.json',
         "'.env*'", '{README.md,.env}',
     ].flatMap((name) => [
         [`shellcheck ${name}`, SECRET],
         [`shellcheck -x -s bash README.md ${name}`, SECRET],
         // bats refuses a brace or wildcard word earlier, as one that may name the updater
         [`bats ${name}`, /[{*]/.test(name) ? 'Blocked: `bats' : SECRET],
-        // a wildcard or brace beside -n is refused earlier, for +n
-        [`bash -n ${name}`, /[{*]/.test(name) ? 'only parses a script' : SECRET],
-        [`sh -n ${name}`, /[{*]/.test(name) ? 'only parses a script' : SECRET],
+        // a wildcard, brace or variable beside -n is refused earlier, for +n
+        [`bash -n ${name}`, /[{*$]/.test(name) ? 'only parses a script' : SECRET],
+        [`sh -n ${name}`, /[{*$]/.test(name) ? 'only parses a script' : SECRET],
     ]),
     ['shellcheck --rcfile=.env openaudible-autoupdate.sh', SECRET],
     ['shellcheck - < .env', SECRET],
@@ -1969,6 +1972,11 @@ allowed.push(
     // a file that only starts with one is not a login
     'git log --stdin < docs/git/credentials.md',
     'git log --stdin < docs/gh/hosts.yml.example',
+    // a credential-store name matches only as the whole end of the path:
+    // a file that only starts with one, or a config elsewhere, is not a login
+    'shellcheck docs/.aws/credentials.md',
+    'shellcheck docs/kube/config',
+    'shellcheck docs/.npmrc.example',
 );
 
 // Redirections that reach git (#301). A write redirection on git opens its
