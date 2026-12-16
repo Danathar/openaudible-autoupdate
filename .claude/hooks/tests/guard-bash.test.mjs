@@ -1965,6 +1965,10 @@ allowed.push(
     // a revision list is not a secret file
     'git log --stdin < revs.txt',
     'git log --oneline -1 < /dev/null',
+    // a saved-login name matches only as the whole end of the path (#302):
+    // a file that only starts with one is not a login
+    'git log --stdin < docs/git/credentials.md',
+    'git log --stdin < docs/gh/hosts.yml.example',
 );
 
 // Redirections that reach git (#301). A write redirection on git opens its
@@ -1992,6 +1996,9 @@ blocked.push(
     ['git log --stdin <~/.git-credentials', SECRET],
     ['git log --stdin <"$HOME/.git-credentials"', SECRET],
     ['git log --stdin <~/.config/git/credentials', SECRET],
+    // a relative path from the config folder is the same saved login (#302)
+    ['git log --stdin < git/credentials', SECRET],
+    ['git log --stdin < gh/hosts.yml', SECRET],
     ['{ git diff HEAD; } >out.txt', GROUP],
     ['( git diff HEAD ) >out.txt', GROUP],
     ['(git diff HEAD)>out.txt', GROUP],
