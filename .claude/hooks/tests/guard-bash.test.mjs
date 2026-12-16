@@ -1825,6 +1825,7 @@ blocked.push(
     ...[
         '.env', 'sub/.env.local', '.netrc', 'tls/server.pem', 'server.key', 'signing.priv', '~/.ssh/id_rsa',
         '~/.ssh/id_ed25519', '~/.ssh/id_ed25519_sk', '~/.ssh/id_ecdsa_sk', '~/.config/gh/hosts.yml', '~/.docker/config.json', '~/.config/containers/auth.json',
+        '~/.aws/credentials', '~/.kube/config', '~/.npmrc', '~/.config/gcloud/application_default_credentials.json',
         "'.env*'", '{README.md,.env}',
     ].flatMap((name) => [
         [`shellcheck ${name}`, SECRET],
@@ -1836,6 +1837,7 @@ blocked.push(
         [`sh -n ${name}`, /[{*]/.test(name) ? 'only parses a script' : SECRET],
     ]),
     ['shellcheck --rcfile=.env openaudible-autoupdate.sh', SECRET],
+    ['shellcheck "$HOME/.aws/credentials"', SECRET],
     ['shellcheck - < .env', SECRET],
     // a process substitution is the checker's input, produced by a command this check does not read
     ...['shellcheck <(<.env)', 'shellcheck <(cat .env)', 'bats <(cat .env)', 'bash -n <(cat ~/.ssh/id_ed25519)',
@@ -1969,6 +1971,8 @@ allowed.push(
     // a file that only starts with one is not a login
     'git log --stdin < docs/git/credentials.md',
     'git log --stdin < docs/gh/hosts.yml.example',
+    'git log --stdin < docs/.aws/credentials.md',
+    'git log --stdin < docs/.kube/config.example',
 );
 
 // Redirections that reach git (#301). A write redirection on git opens its
@@ -1996,6 +2000,11 @@ blocked.push(
     ['git log --stdin <~/.git-credentials', SECRET],
     ['git log --stdin <"$HOME/.git-credentials"', SECRET],
     ['git log --stdin <~/.config/git/credentials', SECRET],
+    ['git log --stdin <~/.aws/credentials', SECRET],
+    ['git log --stdin <"$HOME/.aws/credentials"', SECRET],
+    ['git log --stdin <~/.kube/config', SECRET],
+    ['git log --stdin <~/.npmrc', SECRET],
+    ['git log --stdin <~/.config/gcloud/application_default_credentials.json', SECRET],
     // a relative path from the config folder is the same saved login (#302)
     ['git log --stdin < git/credentials', SECRET],
     ['git log --stdin < gh/hosts.yml', SECRET],
