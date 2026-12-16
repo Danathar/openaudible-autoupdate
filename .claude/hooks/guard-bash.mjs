@@ -112,6 +112,15 @@
 //     secrets (.env, .netrc, keys, a saved gh/docker/podman login) as an
 //     operand, an option's value or stdin, or a word bash expands first: they
 //     print lines of the files they read (#297).
+//   - a redirection that writes a path on git (`git diff HEAD >.env`
+//     truncates the file before git runs), and an input redirection on git
+//     from a file outside the checkout, a word bash rewrites or a file that
+//     can hold secrets (`git log --stdin <~/.git-credentials`); the same
+//     redirections written after a group that holds git (`{ }`, `( )`,
+//     `if`, `for`, `while`, `case`, also behind `coproc`), which bash
+//     applies to every command inside it; and an `exec` that opens such an
+//     input for the whole shell (`exec <.env; git log --stdin`), also from
+//     the text of an eval or a trap action (#301).
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
@@ -1303,10 +1312,12 @@ function batsUpdaterArg(args) {
 }
 
 // The file shapes that hold secrets, matched on the last part of the path:
-// .env files, .netrc, keys, SSH private keys, and the saved logins of gh,
-// docker and podman (`gh/hosts.yml`, `.docker/config.json`, `containers/auth.json`).
-const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
-const SECRET_PATH = /(?:^|\/)(?:gh\/hosts\.ya?ml|\.docker\/config\.json|containers\/auth\.json)$/i;
+// .env files, .netrc, keys, SSH private keys, git's plain-text credential
+// store (`.git-credentials`, and `git/credentials` under the XDG config
+// folder), and the saved logins of gh, docker and podman (`gh/hosts.yml`,
+// `.docker/config.json`, `containers/auth.json`).
+const SECRET_FILE = /^(?:\.env(?:\..*)?|\.netrc|\.git-credentials|.*\.(?:pem|key|priv)|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?)$/i;
+const SECRET_PATH = /(?:^|\/)(?:gh\/hosts\.ya?ml|\.docker\/config\.json|containers\/auth\.json|git\/credentials)$/i;
 
 // A stdin target that is a number: `<&3` or the fd move `<&3-` (or a file named 3); fd 0 is stdin itself.
 const DUP_FD = /^(?!0+-?$)\d+-?$/;
@@ -1493,6 +1504,254 @@ function checkSecretStdinText(what, ...texts) {
         }
     }
     return null;
+}
+
+// ---------------------------------------------------------------------------
+// Redirections that reach git: written on it, after a group that holds it,
+// or opened for the whole shell by an exec
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether a write redirection's target is a path the shell opens for writing.
+ * The shared reader keeps only the word after the operator, so `2>&1`, `>&2`
+ * and `>&-` (which duplicate or close a descriptor) leave a number or `-`
+ * here; those and /dev/null write no file.
+ */
+function writesPath(target) {
+    return !/^\d+-?$/.test(target) && target !== '-' && target !== '/dev/null';
+}
+
+/**
+ * Whether an input redirection from `target` could hand a command a file it
+ * must not print: anything but /dev/null (or a descriptor number) that
+ * leaves the checkout (`~`, an absolute path, a `..` step, a process
+ * substitution), that bash rewrites first (`$`, a backtick, a wildcard, a
+ * brace group), or that has the shape of a file holding secrets.
+ */
+function unsafeInputTarget(target) {
+    if (target === '/dev/null' || target === '-' || /^\d+-?$/.test(target)) return false;
+    if (/^[~/]/.test(target) || /[$`*?[]/.test(target) || /(?:^|\/)\.\.(?:\/|$)/.test(target)) return true;
+    const forms = expandBraces(target);
+    if (forms === null || forms.length > 1) return true;
+    return namesSecretFile(target);
+}
+
+const WRITE_ADVICE =
+    'Read the output on stdout, or pipe it (2>&1, >&2 and >/dev/null are not refused).';
+const READ_ADVICE =
+    'Redirect from a file inside the checkout, spelled out in full (</dev/null is not refused).';
+
+/**
+ * The redirections written on a git command itself. `git diff HEAD >.env`
+ * (and `>.env git diff HEAD`, `coproc git diff HEAD >.env`) has the shell
+ * open the file for writing before git starts, so it is truncated whatever
+ * git prints. An input redirection from a file outside the checkout, a word
+ * bash rewrites, or a file holding secrets reaches git on stdin, and
+ * `git log --stdin <~/.git-credentials` prints each line it cannot read as a
+ * revision. The narrower --stdin rules in checkSegment() run first.
+ */
+function gitRedirectRefusal(outs, stdinFrom, inputs) {
+    const written = (outs ?? []).find(writesPath);
+    if (written !== undefined) {
+        return block(
+            `Blocked: \`>${written}\` on git: the shell opens that file for writing before git starts, so it is ` +
+                `truncated whatever git then prints (\`git diff HEAD >.env\` empties .env). ${WRITE_ADVICE}`
+        );
+    }
+    for (const target of [stdinFrom, ...(inputs ?? [])]) {
+        if (target === undefined || !unsafeInputTarget(target)) continue;
+        return block(
+            `Blocked: git reading its input from \`<${target}\`, a file outside the checkout, a word bash rewrites ` +
+                'first, or a file that can hold secrets; git log --stdin prints each line it cannot read as a ' +
+                `revision, so the file's lines reach the output. ${READ_ADVICE}`
+        );
+    }
+    return null;
+}
+
+/** Whether a segment runs git, read through reserved words, assignments and wrappers. */
+function runsGit(words) {
+    const rest = commandWords(words);
+    return rest.length > 0 && basename(rest[0]) === 'git';
+}
+
+/** Whether a command text runs git in any of its segments or substitutions. */
+function holdsGit(text) {
+    spend();
+    return tokenize(text).some(runsGit) || extractSubstitutions(text).some(holdsGit);
+}
+
+/**
+ * The redirections written after the end of a group that holds git, read
+ * from `seg`, the segment the shared reader leaves for them. bash applies a
+ * redirection written after `}`, the `)` of a subshell, `fi`, `done` or
+ * `esac` to every command inside the group, so `{ git diff HEAD; } >.env`
+ * truncates the file and `( git log --stdin ) <.env` prints its first line,
+ * exactly as the plain forms do.
+ */
+function groupRunRefusal(seg, closer) {
+    const written = (seg.outs ?? []).find(writesPath);
+    if (written !== undefined) {
+        return block(
+            `Blocked: \`>${written}\` is written after the \`${closer}\` that ends a group holding git, and bash ` +
+                'applies a redirection written there to every command inside the group, so the file is opened for ' +
+                `writing and truncated before git runs (\`{ git diff HEAD; } >.env\`). ${WRITE_ADVICE}`
+        );
+    }
+    for (const target of [seg.stdinFrom, ...(seg.inputs ?? [])]) {
+        if (target === undefined || !(unsafeInputTarget(target) || DUP_FD.test(target))) continue;
+        return block(
+            `Blocked: \`<${target}\` is written after the \`${closer}\` that ends a group holding git, and bash hands ` +
+                'that input to every command inside the group, so git log --stdin prints its lines as it would with ' +
+                `the redirection written on git itself (\`( git log --stdin ) <.env\`). ${READ_ADVICE}`
+        );
+    }
+    return checkSecretStdinText('git', seg.hereString, seg.heredocBody);
+}
+
+// The reserved words that open a compound command bash can redirect as a
+// whole, the words that close each, and the words after which the next word
+// still stands where a command name does.
+const GROUP_OPENERS = new Set(['{', 'if', 'for', 'while', 'until', 'select', 'case']);
+const GROUP_CLOSERS = { '}': ['{'], fi: ['if'], done: ['for', 'while', 'until', 'select'], esac: ['case'] };
+const GROUP_LEADING_WORDS = new Set(['!', 'then', 'else', 'elif', 'do']);
+const COPROC_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * groupRunRefusal() for the groups opened and closed by reserved words
+ * (`{ }`, `if ... fi`, `for`/`while`/`until`/`select ... done`,
+ * `case ... esac`), also behind `coproc` and `coproc NAME`. The shared
+ * reader splits the line into segments at every operator, so the groups are
+ * followed segment by segment: an opener at the start of a segment opens
+ * one, a git command (or a substitution, when one in the line runs git)
+ * marks every open group, and a closer reads its segment's redirections
+ * against the group it ends.
+ */
+function keywordGroupRefusal(segments, substitutionsRunGit) {
+    const stack = [];
+    for (const seg of segments) {
+        spend();
+        let i = 0;
+        let closed = null;
+        let closer = '';
+        for (; i < seg.length; i++) {
+            const word = seg[i];
+            if (GROUP_LEADING_WORDS.has(word) || isAssignment(word)) continue;
+            if (word === 'coproc') {
+                // `coproc NAME { ...; }`: the name is not the command.
+                if (COPROC_NAME.test(seg[i + 1] ?? '') && GROUP_OPENERS.has(seg[i + 2])) i++;
+                continue;
+            }
+            if (word === 'function') {
+                i++;
+                continue;
+            }
+            if (word === 'time') {
+                // `time -p { ...; }` times the group; before a plain command, commandWords() reads it as a wrapper.
+                let j = i + 1;
+                while (seg[j] === '-p' || seg[j] === '--') j++;
+                if (!GROUP_OPENERS.has(seg[j])) break;
+                i = j - 1;
+                continue;
+            }
+            if (GROUP_OPENERS.has(word)) {
+                stack.push({ kind: word, git: false });
+                // The words after `for`, `select` and `case` are a name, values or a subject, not a command.
+                if (word === 'for' || word === 'select' || word === 'case') i = seg.length;
+                continue;
+            }
+            if (Object.hasOwn(GROUP_CLOSERS, word)) {
+                const at = stack.findLastIndex((g) => GROUP_CLOSERS[word].includes(g.kind));
+                if (at !== -1) {
+                    closed = stack[at];
+                    stack.length = at;
+                    closer = word;
+                }
+                i++;
+            }
+            break;
+        }
+        const rest = seg.slice(i);
+        // A substitution anywhere in the segment runs inside the group too (`{ x=$(git log --stdin); } <.env`).
+        const substitution = seg.some((w) => /\$\(|`|\/dev\/fd\/N/.test(w));
+        if (stack.length && ((rest.length > 0 && runsGit(rest)) || (substitution && substitutionsRunGit()))) {
+            for (const group of stack) group.git = true;
+        }
+        if (closed?.git) {
+            const r = groupRunRefusal(seg, closer);
+            if (r) return r;
+        }
+    }
+    return null;
+}
+
+/**
+ * groupRunRefusal() for subshells, `( ... )`, which the shared reader drops
+ * from its segments: each `(` that opens no substitution is matched with
+ * closeParen(), and when the text inside holds git, the redirections written
+ * after its `)` are read. Subshells inside are read the same way.
+ */
+function subshellGroupRefusal(text) {
+    let found = null;
+    walkExpanded(text, (t, i, inDouble) => {
+        if (found) return t.length;
+        const c = t[i];
+        // Substitution bodies are checked on their own by checkCommand().
+        if (c === '`') {
+            const end = t.indexOf('`', i + 1);
+            return end === -1 ? t.length : end + 1;
+        }
+        if ((c === '$' || (!inDouble && (c === '<' || c === '>'))) && t[i + 1] === '(') return closeParen(t, i + 2);
+        if (inDouble || c !== '(') return undefined;
+        const end = closeParen(t, i + 1);
+        const body = t.slice(i + 1, Math.max(i + 1, end - 1));
+        if (holdsGit(body)) {
+            const rest = t.slice(end);
+            const run = tokenize(`: ${rest}`)[0];
+            if (run) {
+                const inputs = numberedInputTargets(`: ${rest}`);
+                if (inputs !== null) run.inputs = inputs;
+                found = groupRunRefusal(run, ')');
+            }
+        }
+        found ??= subshellGroupRefusal(body);
+        return end;
+    });
+    return found;
+}
+
+/**
+ * An `exec` with an input redirection that could hand a later command a file
+ * it must not print. `exec <.env` (or `exec 0<.env`, `exec 3<.env`) opens the
+ * file for the shell itself, so every later command inherits it:
+ * `exec <.env; git log --stdin` prints its first line as `git log --stdin
+ * <.env` does, and so does a `bash -c 'git log --stdin'` started after it. An
+ * exec read from the text of an eval or a trap action runs in this shell
+ * too; checkSegment() reads those texts with checkCommand(). Where the exec
+ * stands, and whether a command follows it at all, is not weighed: that can
+ * only refuse more.
+ */
+function execInputRefusal(seg) {
+    if (!seg.some((w) => basename(w) === 'exec')) return null;
+    const opened = [seg.stdinFrom, ...(seg.inputs ?? [])].find((t) => t !== undefined && unsafeInputTarget(t));
+    const here = seg.hereString !== undefined && /[$`]/.test(seg.hereString) ? `<<<${seg.hereString}` : undefined;
+    if (opened === undefined && here === undefined) return null;
+    return block(
+        `Blocked: \`exec ${here ?? `<${opened}`}\` opens that input for the shell itself, so every later command ` +
+            'inherits it: `exec <.env; git log --stdin` prints the first line of the file exactly as ' +
+            '`git log --stdin <.env` does, and so does a child shell started after it. Redirect the command itself. ' +
+            READ_ADVICE
+    );
+}
+
+/** The action a `trap` builtin runs: the first word after its options, or undefined. */
+function trapAction(args) {
+    let k = 0;
+    while (k < args.length && args[k].startsWith('-') && args[k] !== '-') {
+        k++;
+        if (args[k - 1] === '--') break;
+    }
+    return args[k];
 }
 
 // bats options whose next word is a pattern, a number or a name, not a file.
@@ -1954,7 +2213,7 @@ function checkUnlistedProgram(w, inlineEnv, state) {
 
 function checkSegment(words, state) {
     spend();
-    const { pipedFrom, stdinFrom, hereString, heredocBody, inputs } = words;
+    const { pipedFrom, stdinFrom, hereString, heredocBody, inputs, outs } = words;
     let w = words.slice();
     const inlineEnv = {};
     // Set once the segment runs through xargs: xargs appends words it reads at
@@ -2015,6 +2274,7 @@ function checkSegment(words, state) {
                 hereString,
                 heredocBody,
                 inputs,
+                outs,
             });
             const r = checkSegment(again, state);
             if (r) {
@@ -2350,7 +2610,8 @@ function checkSegment(words, state) {
                     'and name the paths.'
             );
         }
-        if (!state.envCleared) return refusal;
+        // Redirections written on git itself; see gitRedirectRefusal().
+        if (!state.envCleared) return gitRedirectRefusal(outs, stdinFrom, inputs);
         return block(
             'Blocked: `env -i` (`--ignore-environment`, a lone `-`) and `exec -c` run git without the GIT_CONFIG_* ' +
                 'settings env in .claude/settings.json that stops a committed repository folder from running a ' +
@@ -2503,6 +2764,16 @@ function checkSegment(words, state) {
         return target === undefined ? null : block(`Blocked: \`${cmd} ${target}\` would run openaudible-autoupdate.sh outside any stub or container.`);
     }
     if (CONTAINER_ENTER.has(cmd)) return checkContainerEnter(cmd, args, state);
+    // A trap action runs in this shell, before every simple command for DEBUG:
+    // `trap 'exec <.env' DEBUG; git log --stdin` opens the file for that git.
+    // The action is read as a command line of its own.
+    if (cmd === 'trap') {
+        const action = trapAction(args);
+        if (action !== undefined) {
+            const r = checkCommand(action, nested());
+            if (r) return r;
+        }
+    }
     if (CONTAINER_ENGINES.has(cmd)) {
         // `docker container exec ...` / `podman container run ...` are the long
         // forms of `exec` / `run`; judge them the same way.
@@ -2664,12 +2935,20 @@ export function checkCommand(command, state = {}) {
         }
     }
     const inputs = numberedInputTargets(command);
-    for (const words of tokenize(command)) {
+    const segments = tokenize(command);
+    for (const words of segments) {
         if (inputs !== null) words.inputs = inputs;
         const r = checkSegment(words, state);
         if (r) return r;
     }
-    return null;
+    // Read after every segment's own rules, so a refusal they give keeps its message.
+    for (const words of segments) {
+        const r = execInputRefusal(words);
+        if (r) return r;
+    }
+    let substitutionsRunGit;
+    const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some(holdsGit));
+    return keywordGroupRefusal(segments, runGit) ?? subshellGroupRefusal(command);
 }
 
 // ---------------------------------------------------------------------------

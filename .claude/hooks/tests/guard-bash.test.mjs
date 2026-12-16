@@ -1967,6 +1967,65 @@ allowed.push(
     'git log --oneline -1 < /dev/null',
 );
 
+// Redirections that reach git (#301). A write redirection on git opens its
+// file before git starts, and one written after a group that holds git
+// (`{ }`, `( )`, `if`, `for`, `while`, `case`, also behind `coproc`) applies
+// to every command inside it. An input redirection on git, or after such a
+// group, may not come from outside the checkout, from a word bash rewrites or
+// from a file that can hold secrets, and neither may one an exec opens for the
+// whole shell, also from an eval or a trap action.
+const WRITE = 'for writing';
+const GROUP = 'ends a group holding git';
+const READS = 'git reading its input from';
+const EXEC = 'opens that input for the shell itself';
+blocked.push(
+    ['git diff HEAD >out.txt', WRITE],
+    ['git log -1 >>notes.txt', WRITE],
+    ['git log -1 &>log.txt', WRITE],
+    ['git log -1 >|out.txt', WRITE],
+    ['>out.txt git diff HEAD', WRITE],
+    ['coproc git diff HEAD >out.txt', WRITE],
+    ['timeout 5 git log -1 >out.txt', WRITE],
+    ['git log --stdin </tmp/revs', READS],
+    ['git log --stdin <../revs', READS],
+    ['git log <~/revs', READS],
+    ['git log --stdin <~/.git-credentials', SECRET],
+    ['git log --stdin <"$HOME/.git-credentials"', SECRET],
+    ['git log --stdin <~/.config/git/credentials', SECRET],
+    ['{ git diff HEAD; } >out.txt', GROUP],
+    ['( git diff HEAD ) >out.txt', GROUP],
+    ['(git diff HEAD)>out.txt', GROUP],
+    ['( ( git diff HEAD ) ) >out.txt', GROUP],
+    ['while true; do git log -1; done >out.txt', GROUP],
+    ['if true; then git log -1; else :; fi >>out.txt', GROUP],
+    ['case x in x) git diff HEAD;; esac >out.txt', GROUP],
+    ['coproc NAME { git diff HEAD; } >out.txt', GROUP],
+    ['time -p { git log -1; } >out.txt', GROUP],
+    ['{ x=$(git log -1); } >out.txt', GROUP],
+    ['{ git log --stdin; } </tmp/revs', GROUP],
+    ['( git log --stdin ) <.env', GROUP],
+    ['for i in 1; do git log --stdin; done <~/.netrc', GROUP],
+    ['exec </tmp/x; git log --stdin', EXEC],
+    ['exec <<<"$(cat .env)"; git log --stdin', EXEC],
+    ["eval 'exec 0<~/.netrc'; git log --stdin", EXEC],
+    ["trap -- 'exec <.env' DEBUG; git log --stdin", EXEC],
+    ["bash -c 'exec <.env; git log --stdin'", EXEC],
+);
+allowed.push(
+    'git log -1 >/dev/null',
+    'git log -1 2>/dev/null',
+    'git log -1 >&2',
+    '{ git log -1; } 2>&1 | head',
+    '{ git log -1; } >/dev/null',
+    '( git log -1 ) 2>/dev/null',
+    '{ echo hi; } >out.txt; git log -1',
+    'git log -1; ( echo hi ) >out.txt',
+    'while read -r line; do echo "$line"; done <revs.txt; git log -1',
+    '{ git log --stdin; } <revs.txt',
+    'exec 3<revs.txt; git log -1',
+    "trap 'echo done' EXIT; git log -1",
+);
+
 for (const command of allowed) {
     test(`allows: ${command.replace(/\n/g, '\\n')}`, () => {
         const r = run(command);
