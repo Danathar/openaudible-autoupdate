@@ -1070,7 +1070,8 @@ test('exits 2 when Stryker fails or writes an unreadable report', () => {
 // lines are more than CHUNK_LINES.
 function splitRepo() {
     const dir = repo();
-    commit(dir, { 'scripts/tool.mjs': `a();\nexport const t = 1;\n${'b();\n'.repeat(23)}` });
+    // Line 3-25 are indented, so splitRange finds no top-level item to cut them at: they stay one 23-line range.
+    commit(dir, { 'scripts/tool.mjs': `a();\nexport const t = 1;\n${'    b();\n'.repeat(23)}` });
     writeFileSync(join(dir, 'fake-stryker.mjs'), FAKE_STRYKER);
     return dir;
 }
