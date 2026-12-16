@@ -107,8 +107,10 @@ Rules that never bend, whatever the task says:
     cannot parse, `git log --stdin` each line it cannot read as a revision),
     so none of them may read a `.env` or `.env.*` file, `.netrc`, a `*.pem`,
     `*.key` or `*.priv` file, an SSH private key (`id_rsa`, `id_ed25519`, ...)
-    or a saved login (`gh/hosts.yml`, `.docker/config.json`,
-    `containers/auth.json`): not as an operand, an option's value, nor through
+    a saved login (`gh/hosts.yml`, `.docker/config.json`,
+    `containers/auth.json`) or a home-folder credential store (`.npmrc`,
+    `.aws/credentials`, `.kube/config`,
+    `gcloud/application_default_credentials.json`): not as an operand, an option's value, nor through
     a stdin redirection (`bash -n < .env`, `git log --stdin <.env`); no git
     command may take its stdin from one. When the line also opens a numbered
     or named file descriptor for input (`4<x.sh`, `3<>f`, `{fd}<x.sh`,
