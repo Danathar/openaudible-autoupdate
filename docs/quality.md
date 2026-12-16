@@ -79,8 +79,11 @@ for the lines a pull request changes (#155).
   A survivor or an untested script still gives 1 even when lines were also not reached. A full guard test run is about 30 s and runs once per mutant.
 - **Time budget:** a hook change of about 100 lines has about 300 mutants, which takes longer than the
   45-minute CI job may run; the first such pull request (#159) was cancelled with no result at all (#161). So a
-  test command's changed lines are split into Stryker runs of about 20 lines (whole `git diff` ranges, never
-  cut: Stryker only mutates code that lies wholly inside one range), and after `--budget-minutes` (default
+  test command's changed lines are split into Stryker runs of about 20 lines. A `git diff` range longer than
+  that is first cut between top-level items (before a declaration, or the comment above it, at the left margin,
+  and only when the line before it is also at the left margin and not a comment), because a run stopped by the
+  budget loses every verdict it had reached (#304). A range with no such line stays whole, and no range is cut
+  anywhere else: Stryker only mutates code that lies wholly inside one range. After `--budget-minutes` (default
   40) the check stops Stryker and the tests it started. The runs it finished are reported as usual; the
   lines it did not reach are listed as not checked. `--budget-minutes 0` turns the budget off for a hand run.
 - **In CI:** the advisory `Mutation check on changed lines (advisory)` job in
