@@ -112,6 +112,12 @@
 //     secrets (.env, .netrc, keys, a saved gh/docker/podman login) as an
 //     operand, an option's value or stdin, or a word bash expands first: they
 //     print lines of the files they read (#297).
+//   - shellcheck and `bash -n` (`sh -n`, ...) reading any file outside the
+//     checkout, symlinks resolved: an operand, an option's value or a `<`
+//     target that is absolute, climbs out with `..`, starts with `~` or a
+//     `$VAR` folder other than `$CLAUDE_PROJECT_DIR`, or is relative after a
+//     `cd` out of the checkout (`shellcheck ~/.pypirc`, `bash -n <../x`). No
+//     list of secret file names covers every file outside (#309).
 //   - a redirection that writes a path on git (`git diff HEAD >.env`
 //     truncates the file before git runs), and an input redirection on git
 //     from a file outside the checkout, a word bash rewrites or a file that
@@ -223,7 +229,7 @@
 // and imports the reader.
 
 import { basename, join, isAbsolute, resolve } from 'node:path';
-import { readFileSync, accessSync, realpathSync, constants as fsConstants } from 'node:fs';
+import { readFileSync, readdirSync, accessSync, realpathSync, constants as fsConstants } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 // Reading the command line as the shell would is shared with the other
 // repositories that carry this guard; see shell-reader.mjs.
@@ -1416,6 +1422,95 @@ function checkSecretFileRead(what, args, stdinFrom, endings, skip = new Set()) {
         }
     }
     return null;
+}
+
+// A leading `$CLAUDE_PROJECT_DIR` or `${CLAUDE_PROJECT_DIR}`: the checkout root, spelled as a variable.
+const PROJECT_FOLDER = /^\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})(?=\/|$)/;
+
+/**
+ * Whether a file word handed to a pre-approved checker may name a file outside
+ * the checkout, symlinks resolved. A name list of secret files can never be
+ * complete (`~/.pypirc` holds the PyPI upload token and is on none of them),
+ * so where the file sits is checked as well as what it is called. A word is
+ * read from the project root, so `../x` and `/tmp/x` leave. A leading `~`, or a
+ * leading `$` other than `$CLAUDE_PROJECT_DIR` (`$HOME/x`), names a folder this
+ * hook cannot place, so it leaves too. Each brace form is read. A wildcard in
+ * a folder part leaves (it may match a symlink to a folder outside); one in the
+ * last part is matched against the folder's entries, and each match is read.
+ * `relative` false says the shell may not be in the checkout (an earlier `cd`
+ * or the session's own folder), so only an absolute or `$CLAUDE_PROJECT_DIR`
+ * word can stay inside.
+ */
+function checkerPathLeaves(word, relative = true) {
+    const root = checkoutRoot();
+    const inside = (path) => {
+        const real = realPathOf(path);
+        return real === root || real.startsWith(`${root}/`);
+    };
+    // expandBraces() stops at MAX_BRACE_FORMS words, so forms past the cut are not seen.
+    const forms = expandBraces(word);
+    if (forms === null || forms.length >= MAX_BRACE_FORMS) return true;
+    for (const form of forms) {
+        spend();
+        let path = form;
+        const project = PROJECT_FOLDER.exec(form);
+        if (project !== null) path = `.${form.slice(project[0].length)}`;
+        else if (/^[~$]/.test(form) || (!relative && !form.startsWith('/'))) return true;
+        const slash = path.lastIndexOf('/');
+        const folder = slash === -1 ? '.' : path.slice(0, slash) || '/';
+        const name = path.slice(slash + 1);
+        if (/[*?[]/.test(folder)) return true;
+        const dir = resolve(root, folder);
+        if (!inside(dir)) return true;
+        if (!/[*?[]/.test(name)) {
+            if (!inside(join(dir, name))) return true;
+            continue;
+        }
+        let entries = [];
+        try {
+            entries = readdirSync(dir);
+        } catch {
+            // No folder to list: bash passes the pattern on as typed, a name inside.
+        }
+        for (const entry of entries) {
+            spend();
+            if (globMatch(name, entry) && !inside(join(dir, entry))) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * shellcheck and `bash -n` are pre-approved by prefix and print lines of the
+ * files they read (shellcheck quotes each line it flags, `bash -n` the line it
+ * cannot parse), so every file word they get must stay inside the checkout:
+ * each operand, each option's `=VALUE` and each word after an option (a value
+ * such as `-s bash` reads as a name inside), every word after `--`, and every
+ * input redirection target (`bash -n <../x` reads its program from stdin).
+ * `-`, /dev/null and a descriptor number name no file. Runs after the
+ * secret-file checks, so those keep their own reasons.
+ */
+function checkerOutsideRefusal(what, args, stdinFrom, inputs, state) {
+    const relative = state.leftCheckout === undefined && state.sessionOutside === undefined;
+    const words = [];
+    let options = true;
+    for (const a of args) {
+        if (options && a === '--') options = false;
+        else if (options && /^--[^=]+=/.test(a)) words.push(a.slice(a.indexOf('=') + 1));
+        else if (!options || !a.startsWith('-')) words.push(a);
+    }
+    for (const target of [stdinFrom, ...(inputs ?? [])]) {
+        if (target !== undefined && target !== '-' && target !== '/dev/null' && !/^\d+-?$/.test(target)) words.push(target);
+    }
+    const outside = words.find((word) => checkerPathLeaves(word, relative));
+    if (outside === undefined) return null;
+    return block(
+        `Blocked: \`${what}\` reading \`${outside}\`, a file that may sit outside this checkout (an absolute path, ` +
+            'a `..` step, `~`, a `$VAR` folder, or a relative name after a `cd` out of the checkout); ' +
+            `${what} prints lines of the files it reads, and no list of secret file names covers every file outside ` +
+            '(`~/.pypirc` holds an upload token). Name files inside the checkout, relative to its root or under ' +
+            '`$CLAUDE_PROJECT_DIR`.'
+    );
 }
 
 // A named fd word (`{fd}`, `{a[1]}`) right before a redirection, starting a word.
@@ -2640,7 +2735,8 @@ function checkSegment(words, state) {
     }
     if (cmd === 'shellcheck') {
         return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
-            checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/);
+            checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/) ??
+            checkerOutsideRefusal(cmd, args, stdinFrom, inputs, state);
     }
     if (SHELLS.has(cmd)) {
         // `bash -n` is pre-approved in .claude/settings.json because -n parses a
@@ -2688,6 +2784,11 @@ function checkSegment(words, state) {
         if (secret) return secret;
         // `bash -n file` only parses the file; any other shell invocation runs it.
         const syntaxOnly = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
+        // The pre-approved `bash -n` prints the lines it cannot parse of a file outside the checkout too.
+        if (syntaxOnly) {
+            const outside = checkerOutsideRefusal(`${cmd} -n`, args, stdinFrom, inputs, state);
+            if (outside) return outside;
+        }
         const target = args.find(mayNameScript);
         if (!syntaxOnly && target !== undefined) return checkUpdaterRun(envPath, state, `\`${cmd} ${target}\``);
         // No script operand: the shell reads its program from stdin

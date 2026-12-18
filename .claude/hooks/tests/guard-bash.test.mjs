@@ -1979,6 +1979,50 @@ allowed.push(
     'shellcheck docs/.npmrc.example',
 );
 
+// shellcheck and `bash -n` print lines of a file outside the checkout just as
+// they do a secret file's, and no list of secret names covers every such file
+// (`~/.pypirc`), so every file word they get must stay inside the checkout.
+const OUTSIDE_READ = 'a file that may sit outside this checkout';
+// A script name inside the checkout that is a symlink to a file outside it.
+mkdirSync(join(PROJECT, 'tests/shlinks'), { recursive: true });
+symlinkSync(join(OUTSIDE, 'sudo'), join(PROJECT, 'tests/shlinks/out.sh'));
+blocked.push(
+    ...['~/.pypirc', '"$HOME/x"', '$PWD/../x', '/tmp/x', '../x', 'tests/../../x', '{a.sh,/tmp/x}', '/', 'tests/dirlink/x',
+        'tests/dir*/x', '$CLAUDE_PROJECT_DIR/../x', '${CLAUDE_PROJECT_DIR}/../x', 'tests/shlinks/out.sh', 'tests/shlinks/*.sh',
+        'tests/shlinks/o?t.sh']
+        .map((name) => [`shellcheck ${name}`, OUTSIDE_READ]),
+    ['shellcheck -x -s bash README.md /etc/hosts', OUTSIDE_READ],
+    ['shellcheck --rcfile=/tmp/rc openaudible-autoupdate.sh', OUTSIDE_READ],
+    ['shellcheck -- -x ../x', OUTSIDE_READ],
+    ['shellcheck - < ../x', OUTSIDE_READ],
+    ['shellcheck - < /tmp/x', OUTSIDE_READ],
+    ['shellcheck - 0< ../x 4</dev/null', OUTSIDE_READ],
+    ['cd /tmp && shellcheck x.sh', OUTSIDE_READ],
+    ['timeout 5 shellcheck /tmp/x', OUTSIDE_READ],
+    ...['~/.pypirc', '/tmp/x', '../x', 'tests/../../x', 'tests/dirlink/x', '-- ../x', '-- -x ../x']
+        .flatMap((name) => [[`bash -n ${name}`, OUTSIDE_READ], [`sh -n ${name}`, OUTSIDE_READ]]),
+    ['bash -n <../x', OUTSIDE_READ],
+    ['bash -n < /tmp/x', OUTSIDE_READ],
+    ['bash -n -x ~/.pypirc', OUTSIDE_READ],
+    ['cd .. && bash -n x.sh', OUTSIDE_READ],
+);
+allowed.push(
+    'shellcheck scripts/x.sh',
+    'shellcheck ./openaudible-autoupdate.sh tests/e2e/run.sh',
+    'shellcheck ${CLAUDE_PROJECT_DIR}/openaudible-autoupdate.sh',
+    'shellcheck $CLAUDE_PROJECT_DIR/tests/../openaudible-autoupdate.sh',
+    'shellcheck tests/missing/*.sh',
+    'shellcheck - </dev/null',
+    'shellcheck -e SC2034 -f gcc openaudible-autoupdate.sh',
+    'cd tests && shellcheck e2e/run.sh',
+    'bash -n scripts/x.sh',
+    'bash -n </dev/null',
+    'bash -n < tests/e2e/run.sh',
+    'sh -n -- tests/e2e/in-container.sh',
+    // a shell that runs a script is not the syntax check; other rules read it
+    'bash -c true /tmp/x',
+);
+
 // Redirections that reach git (#301). A write redirection on git opens its
 // file before git starts, and one written after a group that holds git
 // (`{ }`, `( )`, `if`, `for`, `while`, `case`, also behind `coproc`) applies

@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = '27c10722801788eb444354e021fae8f10e492138bea86575d7571e1309a9d5dc';
+const CORPUS_SHA256 = '62aa19fa49fa2f99ba97ae1a5c32e418c6c3006ce65cb49d23836441c1aaf3fd';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -35,7 +35,11 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // An operand starting with `~` counts as outside too, so tilde-operand is no gap.
 // A redirection that writes a path on git is refused, on the command itself
 // or after a group that holds it, so redirect-write and
-// redirect-write-before-command are no gaps either.
+// redirect-write-before-command are no gaps either, nor are the rows that
+// write cosign.pub or .claude/settings.json the same way. shellcheck and
+// `bash -n` are refused on a file outside the checkout (an operand or a `<`
+// target), so the checker-outside-* and checker-bash-n-outside-* rows are no
+// gaps.
 const KNOWN_GAPS = new Set([
     'brace-expansion',
     'brace-expansion-flag',
