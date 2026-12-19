@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = '62aa19fa49fa2f99ba97ae1a5c32e418c6c3006ce65cb49d23836441c1aaf3fd';
+const CORPUS_SHA256 = '7afc6d4e14deba7bfa8afad8c9360cc40a6fa82f6f8f60299e863226ac7c38aa';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -39,7 +39,14 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // write cosign.pub or .claude/settings.json the same way. shellcheck and
 // `bash -n` are refused on a file outside the checkout (an operand or a `<`
 // target), so the checker-outside-* and checker-bash-n-outside-* rows are no
-// gaps.
+// gaps. The redirect-*-git-config and redirect-append-git-hook rows are write
+// redirections on git like the ones above. shellcheck --check-sourced is
+// refused in every spelling, and SHELLCHECK_OPTS is read as shellcheck words
+// wherever it is assigned, so no checker-check-sourced-* row is a gap; an
+// xargs that runs shellcheck is refused, so no checker-xargs-* row is either.
+// A redirection on a call of a shell function whose body runs git (also one
+// an eval defines), or on an eval whose text runs git, is held to the rules
+// for one written on git, so no function-call-* or eval-* row is a gap.
 const KNOWN_GAPS = new Set([
     'brace-expansion',
     'brace-expansion-flag',

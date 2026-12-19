@@ -100,7 +100,7 @@ dnf sha256sum awk`. Optional: `systemd-cat`, `notify-send`.
 ## Testing
 
 ```bash
-git ls-files -z '*.sh' '*.bash' '*.bats' | xargs -0 shellcheck   # lint, config in .shellcheckrc
+shellcheck openaudible-autoupdate.sh tests/e2e/*.sh tests/unit/*.bash tests/unit/*.bats   # lint, config in .shellcheckrc
 bats tests/unit                  # unit tests, stub commands only
 bash tests/e2e/run.sh            # needs podman or docker; see below
 ```
@@ -111,7 +111,10 @@ real `dnf install` inside that container only. Run it when you touch the
 download, checksum or install path. Line coverage is gated by
 `.github/workflows/coverage-gate.yml` (floor in `.coverage-thresholds.json`;
 the README Testing section has the kcov command). CI runs the same checks: see the jobs in
-`.github/workflows/ci.yml`. Add or update a bats test for every behaviour
+`.github/workflows/ci.yml`. CI lints every tracked shell file with
+`git ls-files -z '*.sh' '*.bash' '*.bats' | xargs -0 shellcheck`; the Claude Bash
+guard refuses shellcheck behind `xargs` (it cannot see the files xargs hands it),
+so agents name the files as above and add any new shell file to that list. Add or update a bats test for every behaviour
 change.
 
 ## Agent tooling in this repo
