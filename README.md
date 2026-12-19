@@ -110,6 +110,15 @@ cp systemd/openaudible-autoupdate.service systemd/openaudible-autoupdate.timer ~
 systemctl --user daemon-reload
 ```
 
+> [!WARNING]
+> Copying the `.service` file overwrites any edit you made to the installed
+> copy, including a distrobox/toolbox `ExecStart` (see
+> [Running inside a container](#running-inside-a-container-distroboxtoolbox)).
+> The updater then runs on the host, finds no OpenAudible rpm, exits 0 with
+> "not installed via rpm; nothing to do", and container updates stop without
+> any error. Re-apply the edit after copying, or put it in the
+> `override.conf` drop-in described there, which the copy does not touch.
+
 To check whether the installed script is behind, run this in the clone after
 `git pull`. No output means the installed copy matches:
 
