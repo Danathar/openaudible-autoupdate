@@ -2022,6 +2022,45 @@ allowed.push(
     // a shell that runs a script is not the syntax check; other rules read it
     'bash -c true /tmp/x',
 );
+// Each of these pins one way the checks above could drift without a listed
+// case noticing (the mutation check on #310 found them).
+blocked.push(
+    // `..` is the folder above the checkout, read as a name in the root.
+    ['shellcheck ..', OUTSIDE_READ],
+    ['bash -n ..', OUTSIDE_READ],
+    // after a `cd` out of the checkout a relative folder name leaves too
+    ['cd /tmp && shellcheck tests/', OUTSIDE_READ],
+    // after `--` a word starting with `-` is a file name, not an option
+    ['shellcheck -- -/../../x', OUTSIDE_READ],
+    // an operand is read whatever its last character is
+    ['shellcheck ../x-', OUTSIDE_READ],
+    // a redirection target is skipped only when it is a descriptor number as a whole
+    ['shellcheck - < ../x1', OUTSIDE_READ],
+    ['bash -n < 2/../../x', OUTSIDE_READ],
+    // the reason names the checker and tells the agent what to do instead
+    ['shellcheck ../x',
+        'Blocked: `shellcheck` reading `../x`, a file that may sit outside this checkout (an absolute path, a `..` step, ' +
+        '`~`, a `$VAR` folder, or a relative name after a `cd` out of the checkout); shellcheck prints lines of the files ' +
+        'it reads, and no list of secret file names covers every file outside (`~/.pypirc` holds an upload token). Name ' +
+        'files inside the checkout, relative to its root or under `$CLAUDE_PROJECT_DIR`.'],
+    ['bash -n ../x', 'Blocked: `bash -n` reading `../x`, a file that may sit outside this checkout'],
+);
+allowed.push(
+    // a `~` that does not start the word names no home folder
+    'shellcheck tests/x~.sh',
+    // after a `cd` out of the checkout an absolute name inside it still stays inside,
+    // and a closed stdin names no file
+    `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh`,
+    `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh <&-`,
+);
+
+test('shellcheck from a session directory outside the checkout reads only absolute names inside it', () => {
+    let r = runFrom('shellcheck x.sh', OUTSIDE);
+    assert.equal(r.status, 2, 'a relative name from outside the checkout should be refused');
+    assert.ok(r.stderr.includes(OUTSIDE_READ), r.stderr);
+    r = runFrom(`shellcheck ${PROJECT}/openaudible-autoupdate.sh`, OUTSIDE);
+    assert.equal(r.status, 0, r.stderr);
+});
 
 // Redirections that reach git (#301). A write redirection on git opens its
 // file before git starts, and one written after a group that holds git
@@ -2330,6 +2369,21 @@ test('every character searched for a closing bracket is checked against the time
     const searched = clockReads(`echo $[${'1'.repeat(1000)}]`);
     const unread = clockReads(`echo :[${'1'.repeat(1000)}]`);
     assert.ok(searched - unread >= 1000, `${searched} clock reads searched, ${unread} not`);
+});
+
+test('every folder entry a checker wildcard is matched against is checked against the time budget', () => {
+    mkdirSync(join(PROJECT, 'tests/many'), { recursive: true });
+    for (let i = 0; i < 500; i++) writeFileSync(join(PROJECT, 'tests/many', `f${i}.txt`), '');
+    const saved = process.env.CLAUDE_PROJECT_DIR;
+    process.env.CLAUDE_PROJECT_DIR = PROJECT;
+    try {
+        const listed = clockReads('shellcheck tests/many/*.sh');
+        const named = clockReads('shellcheck tests/many/f0.sh');
+        assert.ok(listed - named >= 500, `${listed} clock reads for 500 entries, ${named} for one name`);
+    } finally {
+        if (saved === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+        else process.env.CLAUDE_PROJECT_DIR = saved;
+    }
 });
 
 test('a word of many wildcards cannot stall the hook into a timeout, so a command behind it is still refused (#142)', () => {

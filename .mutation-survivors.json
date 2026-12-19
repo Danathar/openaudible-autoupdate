@@ -252,6 +252,97 @@
             "original": "k < text.length",
             "replacement": "k <= text.length",
             "reason": "Equivalent in each character scan that uses it (closeDelimiter(), closeTest() and its backtick scan): the extra step reads text[text.length], which is undefined, so it matches no mark and the scan ends with the same result. Its only trace is one more time-budget check."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^\\$(?:CLAUDE_PROJECT_DIR|\\{CLAUDE_PROJECT_DIR\\})(?=\\/|$)/",
+            "replacement": "/^\\$(?:CLAUDE_PROJECT_DIR|\\{CLAUDE_PROJECT_DIR\\})(?=\\/)/",
+            "reason": "Equivalent: a bare `$CLAUDE_PROJECT_DIR` or `${CLAUDE_PROJECT_DIR}` word is refused first as a word bash expands before the checker reads it, so the lookahead is only ever reached with a `/` after the name."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^\\$(?:CLAUDE_PROJECT_DIR|\\{CLAUDE_PROJECT_DIR\\})(?=\\/|$)/",
+            "replacement": "/\\$(?:CLAUDE_PROJECT_DIR|\\{CLAUDE_PROJECT_DIR\\})(?=\\/|$)/",
+            "reason": "Equivalent: a word holding `$CLAUDE_PROJECT_DIR` anywhere but at its start (`../$CLAUDE_PROJECT_DIR/x`) is refused first as a word bash expands, so the pattern only ever sees the name at the start of the word."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "forms === null || forms.length >= MAX_BRACE_FORMS",
+            "replacement": "false",
+            "reason": "Equivalent: a word with no readable brace forms or MAX_BRACE_FORMS or more is refused first by the 'more brace forms than this hook reads' check, so checkerPathLeaves() never sees one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "forms === null",
+            "replacement": "false",
+            "reason": "Equivalent: a word whose brace forms cannot be read is refused first by the 'more brace forms than this hook reads' check, so expandBraces() never returns null here."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "LogicalOperator",
+            "original": "forms === null || forms.length >= MAX_BRACE_FORMS",
+            "replacement": "forms === null && forms.length >= MAX_BRACE_FORMS",
+            "reason": "Equivalent: a word whose brace forms cannot be read, or has MAX_BRACE_FORMS or more, is refused first by the 'more brace forms than this hook reads' check, so neither side of the test is ever true here."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "forms.length >= MAX_BRACE_FORMS",
+            "replacement": "false",
+            "reason": "Equivalent: a word with MAX_BRACE_FORMS or more brace forms is refused first by the 'more brace forms than this hook reads' check, so the length test is never true here."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "EqualityOperator",
+            "original": "forms.length >= MAX_BRACE_FORMS",
+            "replacement": "forms.length > MAX_BRACE_FORMS",
+            "reason": "Equivalent: expandBraces() stops at MAX_BRACE_FORMS words and a word that reaches it is refused first by the 'more brace forms than this hook reads' check, so the length is always below the limit here."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "options && /^--[^=]+=/.test(a)",
+            "replacement": "true",
+            "reason": "Over-refusal only: every word is read as a file name, so an option's text is checked too; an option word cannot start with `~`, `$` or `/`, and one holding `..` of its own only refuses more. No word the original reads is dropped."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "LogicalOperator",
+            "original": "options && /^--[^=]+=/.test(a)",
+            "replacement": "options || /^--[^=]+=/.test(a)",
+            "reason": "Over-refusal only: after `--` a word such as `--x=/tmp/y` is read by its value instead of as a whole name inside the checkout, which can only refuse more; before `--` the test is the original one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^--[^=]+=/",
+            "replacement": "/--[^=]+=/",
+            "reason": "Over-refusal only: an option word with `--name=` inside it is read by the text after `=` instead of being skipped as an option, so more words are checked, never fewer; an operand holding `--x=` is still checked by its value."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "!options || !a.startsWith('-')",
+            "replacement": "true",
+            "reason": "Over-refusal only: option words are read as file names too; one cannot start with `~`, `$` or `/`, so read from the root it stays inside unless it holds a `..` of its own, which only refuses more."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^\\d+-?$/",
+            "replacement": "/^\\d-?$/",
+            "reason": "Equivalent: a descriptor target of more than one digit (`<&10`) is refused first as a descriptor the hook cannot see, so this regex never meets one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^\\d+-?$/",
+            "replacement": "/^\\d+-$/",
+            "reason": "Equivalent: a descriptor target without a trailing `-` (`<&3`) is refused first as a descriptor the hook cannot see, so this regex never meets one."
         }
     ]
 }
