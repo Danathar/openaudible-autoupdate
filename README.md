@@ -74,6 +74,9 @@ This installs the update-checker (script + systemd timer) described above,
 assuming OpenAudible's rpm is already installed.
 
 ```bash
+git clone https://github.com/Danathar/openaudible-autoupdate
+cd openaudible-autoupdate
+
 mkdir -p ~/bin
 cp openaudible-autoupdate.sh ~/bin/
 chmod +x ~/bin/openaudible-autoupdate.sh
@@ -83,6 +86,44 @@ cp systemd/openaudible-autoupdate.service systemd/openaudible-autoupdate.timer ~
 
 systemctl --user daemon-reload
 systemctl --user enable --now openaudible-autoupdate.timer
+```
+
+### Keeping this tool up to date
+
+The installed copy in `~/bin` does not update itself, so later fixes to this
+repo only reach you when you copy them over. From the clone you made during
+install:
+
+```bash
+git pull
+
+cp openaudible-autoupdate.sh ~/bin/
+chmod +x ~/bin/openaudible-autoupdate.sh
+```
+
+If `git pull` also changed anything under `systemd/`, copy the units again and
+reload systemd. Skip this when `systemd/` did not change.
+
+```bash
+cp systemd/openaudible-autoupdate.service systemd/openaudible-autoupdate.timer ~/.config/systemd/user/
+
+systemctl --user daemon-reload
+```
+
+> [!WARNING]
+> Copying the `.service` file overwrites any edit you made to the installed
+> copy, including a distrobox/toolbox `ExecStart` (see
+> [Running inside a container](#running-inside-a-container-distroboxtoolbox)).
+> The updater then runs on the host, finds no OpenAudible rpm, exits 0 with
+> "not installed via rpm; nothing to do", and container updates stop without
+> any error. Re-apply the edit after copying, or put it in the
+> `override.conf` drop-in described there, which the copy does not touch.
+
+To check whether the installed script is behind, run this in the clone after
+`git pull`. No output means the installed copy matches:
+
+```bash
+cmp ~/bin/openaudible-autoupdate.sh openaudible-autoupdate.sh
 ```
 
 ### Running inside a container (distrobox/toolbox)
