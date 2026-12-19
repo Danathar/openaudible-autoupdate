@@ -88,6 +88,36 @@ not an edit.
 | ACMM | 50 open `[ACMM L<n>]` issues (#1 to #50), one per missing criterion; the evaluator's current level was not read for this page: see the Hive dashboard card | `gh issue list --repo Danathar/openaudible-autoupdate --state open --limit 100` |
 | OpenAudible manifest | version `5.0.1`; `linux_x86_64_rpm` present with a `file` and a 64-hex `sha256`; top-level `.version` and `.download_dir` present | `curl -s https://openaudible.org/downloads/swt_version.json \| jq` |
 
+## Status on 2026-12-19
+
+Read on 2026-12-19 at `origin/main` = `acf4c98`. Left as it was read, like the
+2026-10-09 reading above; the next reading is a new dated section. "The
+updater" below means `openaudible-autoupdate.sh` and the units in `systemd/`;
+"the command filter" means `.claude/hooks/` and
+`tests/fixtures/gate-refusal-corpus.json`, the shared list of commands the hook
+must refuse.
+
+| measure | reading | how it was read |
+|---|---|---|
+| Commits since the baseline | 193 since `d769ba1`; 6 touch the updater, 84 the command filter | `git rev-list --count d769ba1..origin/main -- <paths>` |
+| Last 30 days | 49 commits since 2026-11-19; none touch the updater (its last change is #172, 2026-11-05), 37 the command filter | `git rev-list --count --since=2026-11-19 origin/main -- <paths>` |
+| CI on `main` | `ci.yml`, `coverage-gate.yml` and `policy-check.yml`: the last 5 push runs of each succeeded | `gh run list --repo Danathar/openaudible-autoupdate --workflow <file> --branch main --limit 5 --json createdAt,conclusion` |
+| Coverage floor | 100% of the script's lines covered by 57 bats tests, floor 95% | the `Coverage gate` job log of the latest `coverage-gate.yml` run on `main` |
+| Nightly on `main` | `nightly-compliance.yml` failed on 4 of its last 5 scheduled runs (2026-12-16 twice, 2026-12-18, 2026-12-19), each time only the `Shared guard files` job, because this repository's copy of the shared refusal list was behind the one in `Danathar/atomic-image-builder`; `Upstream manifest contract` passed on all 5 | the same `gh run list` with `--workflow nightly-compliance.yml`, then `gh run view <id> --repo Danathar/openaudible-autoupdate --json jobs` |
+| OpenAudible manifest | version `5.4`; `linux_x86_64_rpm` still has `file` and `sha256`, so the fields the script reads are unchanged | `curl -s https://openaudible.org/downloads/swt_version.json \| jq` |
+| Releases | no tags and no releases; the README installs the script by copying it once and gives no way to refresh the copy (#315) | `gh api repos/Danathar/openaudible-autoupdate/releases --jq length` printed `0`; `git tag` printed nothing |
+
+What the reading says: the updater itself is quiet, fully covered and still
+matches the vendor's manifest, so the goals in the table above are being met.
+The change flow has moved almost entirely to the command filter: about three
+quarters of the last 30 days' commits maintained it, and none touched the
+updater. The nightly run goes red each time the canonical refusal list moves
+ahead of this copy; that is the cost of keeping the copy in step, which the
+`Shared guard files` job enforces, not a defect in the updater. The gap that
+matters to a user is distribution, not code: the hardening in #63, #104 and
+#172 reaches only people who copied the script after it merged, because
+nothing tells someone with an existing install how to refresh it (#315).
+
 ## Keeping this page honest
 
 Do not put a number here that a later commit can make false without dating it.
