@@ -14,7 +14,7 @@ Symptoms: "Platform key '...' not found in version manifest", jq errors, a
 3. Fix the `jq` expressions in `openaudible-autoupdate.sh`. Never "fix" a
    mismatch by dropping or loosening the sha256 comparison.
 4. Add a bats test in `tests/unit/openaudible-autoupdate.bats` with the new fixture; run
-   `git ls-files -z '*.sh' '*.bash' '*.bats' | xargs -0 shellcheck` and `bats tests/unit`.
+   `shellcheck openaudible-autoupdate.sh tests/e2e/*.sh tests/unit/*.bash tests/unit/*.bats` and `bats tests/unit`.
 5. Update README (Configuration) if the key name default changes.
 
 See also `.github/prompts/manifest-format-change.prompt.md`. Never run the

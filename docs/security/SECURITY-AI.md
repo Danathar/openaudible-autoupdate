@@ -83,8 +83,8 @@ Rules that never bend, whatever the task says:
   back into a run (`bash -n +n -c 'cmd'`), so the hook refuses any word
   beginning with `+`, or one bash could expand into it (`{`, `*`, `?`, `[`,
   `$`, backtick), in a `bash -n` invocation. `xargs` appends words it reads
-  at run time, which no argument check can see, so the hook refuses git, node
-  or a shell run through `xargs` (`printf '%s\n' --output=FILE | xargs git
+  at run time, which no argument check can see, so the hook refuses git, node,
+  a shell, shellcheck or bats run through `xargs` (`printf '%s\n' --output=FILE | xargs git
   log`). It also refuses `--upload-pack`, `--exec` and `clone`/`ls-remote -u`
   on `git fetch|pull|clone|ls-remote|archive`, and `-c protocol.*`, which make
   git run a program it is handed. How the hook reads a command line (words,
@@ -130,6 +130,23 @@ Rules that never bend, whatever the task says:
     than `$CLAUDE_PROJECT_DIR`, a wildcard in a folder part, or a relative name
     after a `cd` out of the checkout is refused (`shellcheck /tmp/x`,
     `bash -n <../x`).
+  - `shellcheck --check-sourced` in any spelling (`-a`, `-xa`, a prefix such
+    as `--check-sou`). It quotes every line of each file a script sources,
+    and the script needs no file on disk
+    (`shellcheck -x -a - <<<'source ./.env'` prints `.env`); `-x` on its own
+    stays allowed. `SHELLCHECK_OPTS` adds its words to shellcheck's own
+    arguments, so wherever it is assigned (in front of a command, through
+    `env`, as a statement or with `export`/`declare`) its value is read as
+    shellcheck words, and an assignment by `read`, `printf -v` and the like is
+    refused outright. `xargs` running shellcheck or bats is refused too, since
+    the files it hands them are read at run time (`echo ~/.pypirc | xargs
+    shellcheck`): name the files on the line instead.
+  - A redirection written on a call of a shell function whose body runs git,
+    or on an `eval` whose text runs git (`f() { git diff HEAD; }; f >.env`,
+    `eval 'git log --stdin' <.env`). bash applies it to every command the body
+    or the text runs, so it is held to the rules for a redirection written on
+    git itself, also through a function that calls another, one defined after
+    it, or one defined in an eval's text.
   - Another repository or an override of the safety setting: `--git-dir`,
     `--work-tree` and `--bare` before the git subcommand, and `-c` or
     `--config-env` naming a `safe.*` key such as `safe.bareRepository`.

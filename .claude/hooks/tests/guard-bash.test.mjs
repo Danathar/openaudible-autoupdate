@@ -403,7 +403,6 @@ const allowed = [
     "bats -f 'install.*' tests/unit",
     'bats $CLAUDE_PROJECT_DIR/tests/unit',
     'shellcheck openaudible-*.sh',
-    "git ls-files '*.sh' | xargs shellcheck",
     'cat openaudible-autoupdate.sh',
     'git diff -- openaudible-autoupdate.sh',
     'grep -n "dnf install" openaudible-autoupdate.sh',
@@ -2059,6 +2058,69 @@ allowed.push(
     `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh <&-`,
 );
 
+// shellcheck --check-sourced (`-a`) quotes every line of each file a script
+// sources, and the sourced file is named only in the script text (#313).
+const CHECK_SOURCED = 'turns on --check-sourced';
+const OPTS = 'SHELLCHECK_OPTS';
+blocked.push(
+    ["shellcheck -s bash -x -a - <<<'source ./.env'", CHECK_SOURCED],
+    ["shellcheck -x -a - <<<'source ~/.pypirc'", CHECK_SOURCED],
+    ["shellcheck -xa - <<<'source ./.env'", CHECK_SOURCED],
+    ["shellcheck -ax - <<<'source ./.env'", CHECK_SOURCED],
+    ["shellcheck --check-sourced -x - <<<'source ./.env'", CHECK_SOURCED],
+    ["shellcheck --check-sou -x - <<<'source ./.env'", CHECK_SOURCED],
+    ["shellcheck --ch -x - <<<'source ./.env'", CHECK_SOURCED],
+    ['shellcheck -a -x scripts/x.sh', CHECK_SOURCED],
+    ['shellcheck -a openaudible-autoupdate.sh', CHECK_SOURCED],
+    ['timeout 5 shellcheck -a openaudible-autoupdate.sh', CHECK_SOURCED],
+    ["find . -name '*.sh' -exec shellcheck -a {} +", CHECK_SOURCED],
+    // SHELLCHECK_OPTS is read as shellcheck words wherever it is assigned
+    ["SHELLCHECK_OPTS=-a shellcheck -x - <<<'source ./.env'", OPTS],
+    ["SHELLCHECK_OPTS='-x -a' shellcheck scripts/x.sh", OPTS],
+    ['SHELLCHECK_OPTS+=-a shellcheck scripts/x.sh', OPTS],
+    ['env SHELLCHECK_OPTS=-a shellcheck scripts/x.sh', OPTS],
+    ['SHELLCHECK_OPTS=./.env shellcheck scripts/x.sh', OPTS],
+    ['SHELLCHECK_OPTS=../x shellcheck scripts/x.sh', OPTS],
+    ['SHELLCHECK_OPTS=$X shellcheck scripts/x.sh', OPTS],
+    ['SHELLCHECK_OPTS=-a; shellcheck scripts/x.sh', OPTS],
+    ['export SHELLCHECK_OPTS=-a', OPTS],
+    ['declare -x SHELLCHECK_OPTS=--check-sourced', OPTS],
+    ['SHELLCHECK_OPTS=-a make lint', OPTS],
+    ['read SHELLCHECK_OPTS <opts.txt', OPTS],
+    ['printf -v SHELLCHECK_OPTS %s -a', OPTS],
+);
+allowed.push(
+    'shellcheck -x scripts/x.sh',
+    'shellcheck -x openaudible-autoupdate.sh',
+    // -s, -e, -f, -o, -C, ... take a value, and `a` in it is the value
+    'shellcheck -sash openaudible-autoupdate.sh',
+    'shellcheck -s bash -x openaudible-autoupdate.sh',
+    // --color is the other long option that starts with --c
+    'shellcheck --color=never openaudible-autoupdate.sh',
+    // after `--` a word is a file name, not an option
+    'shellcheck -- -a',
+    'SHELLCHECK_OPTS=-x shellcheck openaudible-autoupdate.sh',
+    "SHELLCHECK_OPTS='-x -s bash' shellcheck openaudible-autoupdate.sh",
+    'export SHELLCHECK_OPTS=-x',
+    // searching for the name assigns nothing
+    'grep -n SHELLCHECK_OPTS docs/security/SECURITY-AI.md',
+);
+
+// xargs hands shellcheck and bats files read at run time, which no word of the line names (#313).
+blocked.push(
+    ["xargs shellcheck <<<'../x'", 'xargs shellcheck'],
+    ['echo ~/.pypirc | xargs shellcheck', 'xargs shellcheck'],
+    ['xargs -a list.txt shellcheck', 'xargs shellcheck'],
+    ["git ls-files -z '*.sh' | xargs -0 shellcheck", 'xargs shellcheck'],
+    ["git ls-files '*.sh' | xargs shellcheck", 'xargs shellcheck'],
+    ['find . -name x | xargs -I{} timeout 5 shellcheck {}', 'xargs shellcheck'],
+    ['echo .env | xargs bats', 'xargs bats'],
+);
+allowed.push(
+    'shellcheck openaudible-autoupdate.sh tests/e2e/*.sh tests/unit/*.bash tests/unit/*.bats',
+    "git ls-files '*.sh' | xargs echo",
+);
+
 test('shellcheck from a session directory outside the checkout reads only absolute names inside it', () => {
     let r = runFrom('shellcheck x.sh', OUTSIDE);
     assert.equal(r.status, 2, 'a relative name from outside the checkout should be refused');
@@ -2127,6 +2189,73 @@ allowed.push(
     '{ git log --stdin; } <revs.txt',
     'exec 3<revs.txt; git log -1',
     "trap 'echo done' EXIT; git log -1",
+);
+
+// A redirection on a call of a shell function whose body runs git, or on an
+// eval whose text runs git, reaches that git as one written on it does (#313):
+// bash applies it to every command the body or the text runs.
+const CALL = 'which runs git';
+blocked.push(
+    ['f() { git diff HEAD; }; f >.env', CALL],
+    ['f () { git diff HEAD; }; f >out.txt', CALL],
+    ['function f { git diff HEAD; }; f >.env', CALL],
+    ['function f() { git diff HEAD; }; f >>out.txt', CALL],
+    ['f() ( git diff HEAD ); f >out.txt', CALL],
+    ['f() if true; then git diff HEAD; fi; f >.env', CALL],
+    ['function f while true; do git log --stdin; done; f <.env', CALL],
+    ['f() { for i in 1; do git log -1; done; }; f >out.txt', CALL],
+    ['f() { git log --stdin; }; f <.env', CALL],
+    ['f() { git log --stdin; }; f </tmp/revs', CALL],
+    ['f() { git log --stdin; }; f <../revs', CALL],
+    ['f() { git log -1; }; timeout 5 f >out.txt', CALL],
+    ['f() { git log -1; }; if true; then f >out.txt; fi', CALL],
+    // the body calls a function that runs git, defined before or after it
+    ['g() { git diff HEAD; }; f() { g; }; f >.env', CALL],
+    ['f() { g; }; g() { git diff HEAD; }; f >.env', CALL],
+    ['f() { eval git diff HEAD; }; f >.env', CALL],
+    // a definition nested in another body
+    ['f() { g() { git log -1; }; }; g >out.txt', CALL],
+    // a call inside a group, with the redirection after the group
+    ['f() { git diff HEAD; }; { f; } >.env', GROUP],
+    ['f() { git diff HEAD; }; ( f ) >.env', GROUP],
+    // eval runs its text in this shell, and its redirection reaches every command in it
+    ['eval git diff HEAD >.env', CALL],
+    ["eval 'git diff HEAD' >.env", CALL],
+    ["eval 'git log --stdin' <.env", CALL],
+    ['eval git log --stdin <~/.netrc', CALL],
+    ['builtin eval git diff HEAD >out.txt', CALL],
+    ['{ eval git diff HEAD; } >.env', GROUP],
+    ['( eval git diff HEAD ) >.env', GROUP],
+    ["f() { git diff HEAD; }; eval 'f >.env'", CALL],
+    ['f() { git diff HEAD; }; eval f >.env', CALL],
+    // a function an eval defines is defined in this shell
+    ["eval 'f() { git diff HEAD; }'; f >.env", CALL],
+    ["eval 'f() { git log --stdin; }'; f <.env", CALL],
+    ["eval 'f() { git diff HEAD; }'; eval f >.env", CALL],
+    ['eval "f() { git diff HEAD; }"; f >.env', CALL],
+    ["eval 'g() { git log -1; }; f() { g; }'; f >out.txt", CALL],
+    ["eval 'f1() { git diff HEAD; }; f2() { f1; }; f3() { f2; }; f4() { f3; }; f5() { f4; }'; f5 >.env", CALL],
+);
+allowed.push(
+    'f() { echo hi; }; f >out.txt; git diff HEAD',
+    'f() if true; then echo hi; fi; f >out.txt; git diff HEAD',
+    'function f { echo hi; }; f >out.txt; git log -1',
+    'f() { git diff HEAD; }; f',
+    'f() { git diff HEAD; }; f 2>&1',
+    'f() { git diff HEAD; }; f >/dev/null',
+    'f() { git log --stdin; }; f </dev/null',
+    'f() { git log --stdin; }; f <revs.txt',
+    // only the function called is read: g runs no git
+    'f() { git log -1; }; g() { echo hi; }; g >out.txt; f',
+    // a definition inside quotes is data
+    "echo 'f() { git diff HEAD; }'; f >out.txt",
+    'git commit -m "fix: log() under set -e"',
+    'eval git diff HEAD 2>&1',
+    'eval git log -1 >/dev/null',
+    'eval echo hi >out.txt; git diff HEAD',
+    "eval 'echo hi' >out.txt; git log -1",
+    "eval 'f() { git diff HEAD; }'; f 2>&1",
+    "eval 'f() { echo hi; }'; f >out.txt",
 );
 
 for (const command of allowed) {
