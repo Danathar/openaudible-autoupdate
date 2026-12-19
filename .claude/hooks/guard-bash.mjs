@@ -118,6 +118,16 @@
 //     `$VAR` folder other than `$CLAUDE_PROJECT_DIR`, or is relative after a
 //     `cd` out of the checkout (`shellcheck ~/.pypirc`, `bash -n <../x`). No
 //     list of secret file names covers every file outside (#309).
+//   - shellcheck with --check-sourced in any spelling it accepts (`-a`, `-xa`,
+//     `--check-sourced`, a prefix such as `--check-sou`): it quotes every line
+//     of each file a script sources, and the script needs no file on disk
+//     (`shellcheck -x -a - <<<'source ./.env'` prints .env). `-x` alone stays
+//     allowed. SHELLCHECK_OPTS, whose words shellcheck adds to its own
+//     arguments, is read as shellcheck words wherever it is assigned (in front
+//     of a command, through env, as a statement, with export/declare/...):
+//     `-a`, a secret file, a file outside the checkout or a word bash expands
+//     is refused, and an assignment by read, printf -v and the like is refused
+//     outright (#313).
 //   - a redirection that writes a path on git (`git diff HEAD >.env`
 //     truncates the file before git runs), and an input redirection on git
 //     from a file outside the checkout, a word bash rewrites or a file that
@@ -127,12 +137,19 @@
 //     applies to every command inside it; and an `exec` that opens such an
 //     input for the whole shell (`exec <.env; git log --stdin`), also from
 //     the text of an eval or a trap action (#301).
+//   - the same redirections written on a call of a shell function whose body
+//     runs git (`f() { git diff HEAD; }; f >.env`, also through a function
+//     that calls it, defined before or after it, or one defined in an eval's
+//     text) and on an `eval` whose text runs git (`eval git diff HEAD >.env`,
+//     `eval 'git log --stdin' <.env`, `f() { ...; }; eval 'f >.env'`): bash
+//     applies them to every command the body or the text runs (#313).
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
-//   - git, node or a shell run through xargs: xargs appends words read at run
-//     time (`printf '%s\n' --output=FILE | xargs git log`), so none of the
-//     argument checks here could see them.
+//   - git, node, a shell, shellcheck or bats run through xargs: xargs appends
+//     words read at run time (`printf '%s\n' --output=FILE | xargs git log`,
+//     `echo ~/.pypirc | xargs shellcheck`), so none of the argument checks here
+//     could see them. Lint with the files named on the line instead.
 //   - `bash -n` (pre-approved syntax check) with a word beginning with +
 //     (`+n`, `+o noexec` turn -n off and run the script) or one bash could
 //     expand into such a word ({, }, *, ?, [, $, backtick).
@@ -545,13 +562,20 @@ function blockGitPath(what) {
 
 // What a builtin assigns to when it is not a plain `NAME=value` statement:
 // the name's effect is that of the statement. Returns a refusal for HOME,
-// XDG_CONFIG_HOME and GIT_CONFIG_*, notes a PATH change on `state` (refused when
+// XDG_CONFIG_HOME, GIT_CONFIG_* and SHELLCHECK_OPTS, notes a PATH change on `state` (refused when
 // git runs), and is null for any other name.
 function noteAssigned(name, what, state) {
     const base = name.replace(/\[.*$/, '').replace(/\+$/, '');
     if (CONFIG_HOME_ENV.test(base)) return blockConfigHome(what);
     if (base.includes('GIT_CONFIG')) return blockSettingsEnvOverwrite(what);
     if (PATH_ENV.test(base)) state.pathChanged = true;
+    // `read SHELLCHECK_OPTS`, `printf -v SHELLCHECK_OPTS`: a value this hook cannot read; see shellcheckOptsRefusal().
+    if (base === 'SHELLCHECK_OPTS') {
+        return block(
+            `Blocked: \`${what}\` assigns SHELLCHECK_OPTS a value this hook cannot read, and shellcheck adds its ` +
+                'words to its own arguments (`-a` there quotes every file a script sources). Leave SHELLCHECK_OPTS unset.'
+        );
+    }
     // `read 'a[HOME=7]'`: the subscript of the name assigned is arithmetic.
     const subscript = /^[A-Za-z_][A-Za-z0-9_]*\[([\s\S]*)\]/.exec(name);
     return subscript === null ? null : noteEach(arithmeticTextNames(subscript[1]), what, state);
@@ -1513,6 +1537,89 @@ function checkerOutsideRefusal(what, args, stdinFrom, inputs, state) {
     );
 }
 
+// shellcheck's short options that take a value. In a cluster the value is the
+// rest of the word, so `-xa` is `-x -a` but `-sa` is `-s a` and `-Ca` is `-C a`.
+const SHELLCHECK_VALUE_LETTERS = 'iefoPsSWC';
+// The long spelling of `-a`. shellcheck accepts any unambiguous prefix of a
+// long option, and `--ch` is already one (the only other `--c` option is
+// `--color`), so every prefix from `--ch` to the whole name is the same option.
+const SHELLCHECK_CHECK_SOURCED = '--check-sourced';
+
+/** Whether one shellcheck word turns on --check-sourced (`-a`), in any spelling shellcheck accepts. */
+function turnsOnCheckSourced(word) {
+    if (word.startsWith('--')) {
+        const name = word.split('=', 1)[0];
+        return name.length >= 4 && SHELLCHECK_CHECK_SOURCED.startsWith(name);
+    }
+    if (!word.startsWith('-') || word === '-') return false;
+    for (const letter of word.slice(1)) {
+        if (letter === 'a') return true;
+        if (SHELLCHECK_VALUE_LETTERS.includes(letter)) return false;
+    }
+    return false;
+}
+
+/**
+ * `shellcheck --check-sourced` (`-a`, `-xa`, `--check-sou`) reports every
+ * finding in each file a script sources and quotes the line, and the script
+ * needs no file on disk: `shellcheck -x -a - <<<'source ./.env'` prints .env
+ * back, and so does a script inside the checkout that sources a file the hook
+ * cannot see before shellcheck opens it. No operand names that file, so the
+ * option itself is refused. `-x` alone only follows a source to resolve names
+ * and prints nothing from it, so it stays allowed. Options after `--` are
+ * file names.
+ */
+function checkSourcedRefusal(args) {
+    for (const a of args) {
+        if (a === '--') break;
+        if (!turnsOnCheckSourced(a)) continue;
+        return block(
+            `Blocked: \`shellcheck ${a}\` turns on --check-sourced, which reports on every file a script sources and ` +
+                'quotes its lines, and the sourced file is named only inside the script text ' +
+                "(`shellcheck -x -a - <<<'source ./.env'` prints .env). Lint without -a; `-x` on its own is not refused."
+        );
+    }
+    return null;
+}
+
+/**
+ * shellcheck splits SHELLCHECK_OPTS and puts its words in front of its own
+ * arguments, operands included, so `SHELLCHECK_OPTS=-a shellcheck x` turns on
+ * --check-sourced and `SHELLCHECK_OPTS=./.env shellcheck x` lints .env, while
+ * the argument list this hook reads names neither. The Bash tool's shell also
+ * keeps an assignment for the calls after it. So wherever the name is
+ * assigned (in front of any command, through `env`, as a statement of its
+ * own or with export/declare/...), its value is read as shellcheck words: a
+ * word bash expands first, --check-sourced, a secret file or a file outside
+ * the checkout is refused. `SHELLCHECK_OPTS=-x` stays allowed.
+ */
+function shellcheckOptsRefusal(value, state) {
+    if (/[$`]/.test(value)) {
+        return block(
+            `Blocked: \`SHELLCHECK_OPTS=${value}\` holds a word bash expands first; shellcheck adds the words of ` +
+                'SHELLCHECK_OPTS to its own arguments, so this hook cannot see what it would read. Spell the value out.'
+        );
+    }
+    const words = value.split(/\s+/).filter((w) => w !== '');
+    const r = checkSourcedRefusal(words) ??
+        checkSecretFileRead('shellcheck', words, undefined, /\.(?:sh|bash|bats)$/) ??
+        checkerOutsideRefusal('shellcheck', words, undefined, [], state);
+    if (!r) return null;
+    return { ...r, reason: `SHELLCHECK_OPTS adds its words to every later shellcheck's arguments. ${r.reason}` };
+}
+
+const SHELLCHECK_OPTS_ENV = /^SHELLCHECK_OPTS\+?$/;
+
+/** shellcheckOptsRefusal() for a SHELLCHECK_OPTS (or `SHELLCHECK_OPTS+`) among a segment's NAME=value words, or null. */
+function shellcheckOptsInline(inlineEnv, state) {
+    for (const [name, value] of Object.entries(inlineEnv)) {
+        if (!SHELLCHECK_OPTS_ENV.test(name)) continue;
+        const r = shellcheckOptsRefusal(value, state);
+        if (r) return r;
+    }
+    return null;
+}
+
 // A named fd word (`{fd}`, `{a[1]}`) right before a redirection, starting a word.
 const NAMED_FD_BEFORE = /(?:^|[ \t\n;&|()])\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\}$/;
 
@@ -1668,16 +1775,188 @@ function gitRedirectRefusal(outs, stdinFrom, inputs) {
     return null;
 }
 
-/** Whether a segment runs git, read through reserved words, assignments and wrappers. */
-function runsGit(words) {
+/**
+ * Whether a segment runs git, read through reserved words, assignments and
+ * wrappers: git itself, a call of a shell function in `functions` (whose body
+ * runs git), or an `eval` whose text runs git.
+ */
+function runsGit(words, functions = new Set()) {
     const rest = commandWords(words);
-    return rest.length > 0 && basename(rest[0]) === 'git';
+    if (!rest.length) return false;
+    if (basename(rest[0]) === 'git' || functions.has(rest[0])) return true;
+    return rest[0] === 'eval' && holdsGit(rest.slice(1).join(' '), functions);
 }
 
-/** Whether a command text runs git in any of its segments or substitutions. */
-function holdsGit(text) {
+/** Whether a command text runs git in any of its segments or substitutions; see runsGit(). */
+function holdsGit(text, functions = new Set()) {
     spend();
-    return tokenize(text).some(runsGit) || extractSubstitutions(text).some(holdsGit);
+    return tokenize(text).some((words) => runsGit(words, functions)) ||
+        extractSubstitutions(text).some((sub) => holdsGit(sub, functions));
+}
+
+// ---------------------------------------------------------------------------
+// Shell functions and eval: a redirection on a call reaches the git inside
+// ---------------------------------------------------------------------------
+
+// The head of a function definition at the start of a word: `function NAME`
+// (with or without `()`) or `NAME ()`. Whitespace and newlines before the body
+// are taken too. A name stops at the shell's punctuation, quotes, `$`, `=`
+// (so `x=()` is an array) and the extended glob openers.
+const FUNCTION_KEYWORD_HEAD = /function[ \t]+([^\s;&|()<>'"`$\\]+)(?:[ \t]*\([ \t]*\))?\s*/y;
+const FUNCTION_PARENS_HEAD = /([^\s;&|()<>'"`$\\=!@*?+]+)[ \t]*\([ \t]*\)\s*/y;
+// Characters after which a word starts, so a definition head may begin.
+const DEFINITION_BREAK = ' \t\n;&|(){}';
+// How deep evals inside eval text are read for definitions.
+const EVAL_DEPTH_LIMIT = 16;
+
+/**
+ * The segments of a function body that a reserved word opens (`{ ... }`,
+ * `if ... fi`, `while|until|for|select ... done`, `case ... esac`), read from
+ * the segments of the text that starts with it, up to the segment holding the
+ * closer that ends it. Empty when the text opens no such group (`[[ ... ]]`
+ * runs no command). A body no closer ends runs to the end of the text, which
+ * can only refuse more.
+ */
+function bodySegments(segments) {
+    const stack = [];
+    const body = [];
+    for (const seg of segments) {
+        spend();
+        if (!body.length && !GROUP_OPENERS.has(seg[0])) return [];
+        body.push(seg);
+        for (let i = 0; i < seg.length; i++) {
+            const word = seg[i];
+            if (GROUP_LEADING_WORDS.has(word) || isAssignment(word)) continue;
+            if (word === 'function') {
+                i++;
+                continue;
+            }
+            if (GROUP_OPENERS.has(word)) {
+                stack.push(word);
+                // The words after `for`, `select` and `case` are a name, values or a subject, not a command.
+                if (word === 'for' || word === 'select' || word === 'case') break;
+                continue;
+            }
+            if (Object.hasOwn(GROUP_CLOSERS, word)) {
+                const at = stack.findLastIndex((kind) => GROUP_CLOSERS[word].includes(kind));
+                if (at !== -1) stack.length = at;
+                // `{ { git diff; } }`: another closer may follow in the same segment.
+                continue;
+            }
+            break;
+        }
+        if (!stack.length) return body;
+    }
+    return body;
+}
+
+/**
+ * Every shell function defined in `text`, as { name, text } for a body in
+ * parentheses or { name, segments } for one a reserved word opens. Quoted
+ * text is data, so a definition inside quotes is not one, except in the text
+ * an `eval` runs: eval runs it in this shell, so `eval 'f() { git diff HEAD;
+ * }'` defines f for the commands after it, and that text is read too.
+ */
+function functionDefinitions(text, depth = 0) {
+    const found = [];
+    // Every head holds `(` or the word `function`, and an eval's text is read only behind `eval`.
+    if (!/\(|function|eval/.test(text)) return found;
+    walkExpanded(text, (t, i, inDouble) => {
+        if (inDouble || t !== text || (i > 0 && !DEFINITION_BREAK.includes(t[i - 1]))) return undefined;
+        let head = null;
+        for (const pattern of [FUNCTION_KEYWORD_HEAD, FUNCTION_PARENS_HEAD]) {
+            pattern.lastIndex = i;
+            head = pattern.exec(t);
+            if (head !== null) break;
+        }
+        if (head === null) return undefined;
+        spend();
+        const start = i + head[0].length;
+        if (t[start] === '(' && t[start + 1] !== '(') {
+            // `f() ( git diff HEAD )`: a subshell body.
+            const end = closeParen(t, start + 1);
+            found.push({ name: head[1], text: t.slice(start + 1, Math.max(start + 1, end - 1)) });
+        } else if (t[start] !== '(') {
+            found.push({ name: head[1], segments: bodySegments(tokenize(t.slice(start))) });
+        }
+        // Carry on inside the body, so a definition nested in it is found too.
+        return start;
+    });
+    if (depth < EVAL_DEPTH_LIMIT && text.includes('eval')) {
+        for (const words of tokenize(text)) {
+            const rest = commandWords(words);
+            if (rest[0] === 'eval') found.push(...functionDefinitions(rest.slice(1).join(' '), depth + 1));
+        }
+    }
+    return found;
+}
+
+/**
+ * The names of the shell functions whose body runs git, among those `text`
+ * defines and those already known (`inherited`). A body runs git when it
+ * holds git, a call of such a function (defined before or after it: bash
+ * looks the name up when the call runs) or an eval whose text does. A
+ * substitution in a body counts when one in `text` holds git, as for groups
+ * in keywordGroupRefusal(). Each pass can only add names, so the loop ends.
+ */
+function gitFunctions(text, inherited) {
+    const functions = new Set(inherited ?? []);
+    const definitions = functionDefinitions(text);
+    if (!definitions.length) return functions;
+    let substitutionsRunGit;
+    const substitutionRunsGit = () =>
+        (substitutionsRunGit ??= extractSubstitutions(text).some((sub) => holdsGit(sub, functions)));
+    for (let added = true; added; ) {
+        added = false;
+        for (const { name, text: body, segments } of definitions) {
+            spend();
+            if (functions.has(name)) continue;
+            const runs = body !== undefined
+                ? holdsGit(body, functions)
+                : segments.some((words) => runsGit(words, functions)) ||
+                  (segments.some((words) => words.some((w) => /\$\(|`|\/dev\/fd\/N/.test(w))) && substitutionRunsGit());
+            if (runs) {
+                functions.add(name);
+                added = true;
+            }
+        }
+    }
+    return functions;
+}
+
+/**
+ * A redirection written on a call of a shell function whose body runs git, or
+ * on an `eval` whose text runs git. bash applies a redirection on a function
+ * call to every command the body runs, and opens one written on eval before
+ * eval runs its text, so `f() { git diff HEAD; }; f >.env` and `eval git diff
+ * HEAD >.env` truncate the file and `eval 'git log --stdin' <.env` prints its
+ * first line, exactly as the plain forms do. Held to the rules groupRunRefusal()
+ * applies to a group holding git.
+ */
+function callRunRefusal(words, functions) {
+    const rest = commandWords(words);
+    if (!rest.length) return null;
+    let what;
+    if (functions.has(rest[0])) what = `a call of the shell function \`${rest[0]}\``;
+    else if (rest[0] === 'eval' && holdsGit(rest.slice(1).join(' '), functions)) what = '`eval`';
+    else return null;
+    const written = (words.outs ?? []).find(writesPath);
+    if (written !== undefined) {
+        return block(
+            `Blocked: \`>${written}\` is written on ${what}, which runs git, and bash applies a redirection written ` +
+                'there to every command that runs, so the file is opened for writing and truncated before git runs ' +
+                `(\`f() { git diff HEAD; }; f >.env\`, \`eval git diff HEAD >.env\`). ${WRITE_ADVICE}`
+        );
+    }
+    for (const target of [words.stdinFrom, ...(words.inputs ?? [])]) {
+        if (target === undefined || !(unsafeInputTarget(target) || DUP_FD.test(target))) continue;
+        return block(
+            `Blocked: \`<${target}\` is written on ${what}, which runs git, and bash hands that input to every ` +
+                'command that runs, so git log --stdin prints its lines as it would with the redirection written on ' +
+                `git itself (\`eval 'git log --stdin' <.env\`). ${READ_ADVICE}`
+        );
+    }
+    return checkSecretStdinText('git', words.hereString, words.heredocBody);
 }
 
 /**
@@ -1726,7 +2005,7 @@ const COPROC_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * marks every open group, and a closer reads its segment's redirections
  * against the group it ends.
  */
-function keywordGroupRefusal(segments, substitutionsRunGit) {
+function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set()) {
     const stack = [];
     for (const seg of segments) {
         spend();
@@ -1773,7 +2052,7 @@ function keywordGroupRefusal(segments, substitutionsRunGit) {
         const rest = seg.slice(i);
         // A substitution anywhere in the segment runs inside the group too (`{ x=$(git log --stdin); } <.env`).
         const substitution = seg.some((w) => /\$\(|`|\/dev\/fd\/N/.test(w));
-        if (stack.length && ((rest.length > 0 && runsGit(rest)) || (substitution && substitutionsRunGit()))) {
+        if (stack.length && ((rest.length > 0 && runsGit(rest, functions)) || (substitution && substitutionsRunGit()))) {
             for (const group of stack) group.git = true;
         }
         if (closed?.git) {
@@ -1790,7 +2069,7 @@ function keywordGroupRefusal(segments, substitutionsRunGit) {
  * closeParen(), and when the text inside holds git, the redirections written
  * after its `)` are read. Subshells inside are read the same way.
  */
-function subshellGroupRefusal(text) {
+function subshellGroupRefusal(text, functions = new Set()) {
     let found = null;
     walkExpanded(text, (t, i, inDouble) => {
         if (found) return t.length;
@@ -1804,7 +2083,7 @@ function subshellGroupRefusal(text) {
         if (inDouble || c !== '(') return undefined;
         const end = closeParen(t, i + 1);
         const body = t.slice(i + 1, Math.max(i + 1, end - 1));
-        if (holdsGit(body)) {
+        if (holdsGit(body, functions)) {
             const rest = t.slice(end);
             const run = tokenize(`: ${rest}`)[0];
             if (run) {
@@ -1813,7 +2092,7 @@ function subshellGroupRefusal(text) {
                 found = groupRunRefusal(run, ')');
             }
         }
-        found ??= subshellGroupRefusal(body);
+        found ??= subshellGroupRefusal(body, functions);
         return end;
     });
     return found;
@@ -2347,6 +2626,8 @@ function checkSegment(words, state) {
             if (name !== undefined) return blockSettingsEnvOverwrite(`${name}=${inlineEnv[name]}`);
             const home = Object.keys(inlineEnv).find((k) => CONFIG_HOME_ENV.test(k));
             if (home !== undefined) return blockConfigHome(`${home}=${inlineEnv[home]}`);
+            const optsRefusal = shellcheckOptsInline(inlineEnv, state);
+            if (optsRefusal) return optsRefusal;
             // PATH is exported already, so `PATH=planted:$PATH; git log` reaches the git after it.
             if (Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) state.pathChanged = true;
             for (const [k, value] of Object.entries(inlineEnv)) {
@@ -2527,12 +2808,18 @@ function checkSegment(words, state) {
         w = w.slice(idx);
     }
 
+    // `SHELLCHECK_OPTS=-a shellcheck ...`, also through `env`; see shellcheckOptsRefusal().
+    const optsRefusal = shellcheckOptsInline(inlineEnv, state);
+    if (optsRefusal) return optsRefusal;
     const cmd = basename(w[0]);
     const args = w.slice(1);
     // `printf '%s\n' --output=FILE | xargs git log` and
     // `printf '%s\n' +n -c CMD | xargs bash -n` reach git and bash with
     // options this hook never sees, under the git log and bash -n allow rules.
-    if (xargsFed && (cmd === 'git' || cmd === 'node' || cmd === 'nodejs' || SHELLS.has(cmd))) {
+    // shellcheck and bats are pre-approved too and print lines of the files
+    // they read: `echo ~/.pypirc | xargs shellcheck` and `xargs -a list.txt
+    // shellcheck` hand them files no word of the line names.
+    if (xargsFed && (cmd === 'git' || cmd === 'node' || cmd === 'nodejs' || cmd === 'shellcheck' || cmd === 'bats' || SHELLS.has(cmd))) {
         return block(
             `Blocked: \`xargs ${cmd}\`; xargs adds arguments read at run time, so this hook cannot check the ` +
                 `${cmd} command line the allow rules pre-approve. Write the ${cmd} command out in full instead.`
@@ -2562,6 +2849,10 @@ function checkSegment(words, state) {
             const name = eq === -1 ? a : a.slice(0, eq);
             if (eq !== -1 && CONFIG_HOME_ENV.test(name)) return blockConfigHome(`${cmd} ${a}`);
             if (eq !== -1 && PATH_ENV.test(name)) state.pathChanged = true;
+            if (eq !== -1 && SHELLCHECK_OPTS_ENV.test(name)) {
+                const r = shellcheckOptsRefusal(a.slice(eq + 1), state);
+                if (r) return r;
+            }
             if (eq !== -1) {
                 const r = noteIntegerValue(name, [a.slice(eq + 1)], `${cmd} ${a}`, state);
                 if (r) return r;
@@ -2736,6 +3027,7 @@ function checkSegment(words, state) {
     if (cmd === 'shellcheck') {
         return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
             checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/) ??
+            checkSourcedRefusal(args) ??
             checkerOutsideRefusal(cmd, args, stdinFrom, inputs, state);
     }
     if (SHELLS.has(cmd)) {
@@ -3005,6 +3297,10 @@ export function checkCommand(command, state = {}) {
         const r = noteAssigned(name, `{${name}}>`, state);
         if (r) return r;
     }
+    // The shell functions whose body runs git, defined here or in the text
+    // around this one (an eval's text sees the functions defined before it).
+    const functions = gitFunctions(command, state.gitFunctions);
+    if (functions.size) state.gitFunctions = functions;
     const attributed = attributeNamedEnvironment(command);
     if (attributed !== undefined) {
         return block(
@@ -3051,9 +3347,14 @@ export function checkCommand(command, state = {}) {
         const r = execInputRefusal(words);
         if (r) return r;
     }
+    // A redirection on a call of a function that runs git, or on an eval whose text does.
+    for (const words of segments) {
+        const r = callRunRefusal(words, functions);
+        if (r) return r;
+    }
     let substitutionsRunGit;
-    const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some(holdsGit));
-    return keywordGroupRefusal(segments, runGit) ?? subshellGroupRefusal(command);
+    const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some((sub) => holdsGit(sub, functions)));
+    return keywordGroupRefusal(segments, runGit, functions) ?? subshellGroupRefusal(command, functions);
 }
 
 // ---------------------------------------------------------------------------
