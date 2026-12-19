@@ -305,27 +305,6 @@
         {
             "file": ".claude/hooks/guard-bash.mjs",
             "mutator": "ConditionalExpression",
-            "original": "options && /^--[^=]+=/.test(a)",
-            "replacement": "true",
-            "reason": "Over-refusal only: every word is read as a file name, so an option's text is checked too; an option word cannot start with `~`, `$` or `/`, and one holding `..` of its own only refuses more. No word the original reads is dropped."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "LogicalOperator",
-            "original": "options && /^--[^=]+=/.test(a)",
-            "replacement": "options || /^--[^=]+=/.test(a)",
-            "reason": "Over-refusal only: after `--` a word such as `--x=/tmp/y` is read by its value instead of as a whole name inside the checkout, which can only refuse more; before `--` the test is the original one."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "Regex",
-            "original": "/^--[^=]+=/",
-            "replacement": "/--[^=]+=/",
-            "reason": "Over-refusal only: an option word with `--name=` inside it is read by the text after `=` instead of being skipped as an option, so more words are checked, never fewer; an operand holding `--x=` is still checked by its value."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "ConditionalExpression",
             "original": "!options || !a.startsWith('-')",
             "replacement": "true",
             "reason": "Over-refusal only: option words are read as file names too; one cannot start with `~`, `$` or `/`, so read from the root it stays inside unless it holds a `..` of its own, which only refuses more."

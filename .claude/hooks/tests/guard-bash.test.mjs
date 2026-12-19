@@ -2037,6 +2037,11 @@ blocked.push(
     // a redirection target is skipped only when it is a descriptor number as a whole
     ['shellcheck - < ../x1', OUTSIDE_READ],
     ['bash -n < 2/../../x', OUTSIDE_READ],
+    // a word that merely holds `--x=` is a file name, not an option: it is read whole, so
+    // an absolute or `..` name in front of the `=` is still refused
+    ['shellcheck /tmp/a=b', OUTSIDE_READ],
+    ['shellcheck ../x=y', OUTSIDE_READ],
+    ['shellcheck tests/../../a--b=c', OUTSIDE_READ],
     // the reason names the checker and tells the agent what to do instead
     ['shellcheck ../x',
         'Blocked: `shellcheck` reading `../x`, a file that may sit outside this checkout (an absolute path, a `..` step, ' +
