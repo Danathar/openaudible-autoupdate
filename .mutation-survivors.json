@@ -270,41 +270,6 @@
         {
             "file": ".claude/hooks/guard-bash.mjs",
             "mutator": "ConditionalExpression",
-            "original": "forms === null || forms.length >= MAX_BRACE_FORMS",
-            "replacement": "false",
-            "reason": "Equivalent: a word with no readable brace forms or MAX_BRACE_FORMS or more is refused first by the 'more brace forms than this hook reads' check, so checkerPathLeaves() never sees one."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "ConditionalExpression",
-            "original": "forms === null",
-            "replacement": "false",
-            "reason": "Equivalent: a word whose brace forms cannot be read is refused first by the 'more brace forms than this hook reads' check, so expandBraces() never returns null here."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "LogicalOperator",
-            "original": "forms === null || forms.length >= MAX_BRACE_FORMS",
-            "replacement": "forms === null && forms.length >= MAX_BRACE_FORMS",
-            "reason": "Equivalent: a word whose brace forms cannot be read, or has MAX_BRACE_FORMS or more, is refused first by the 'more brace forms than this hook reads' check, so neither side of the test is ever true here."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "ConditionalExpression",
-            "original": "forms.length >= MAX_BRACE_FORMS",
-            "replacement": "false",
-            "reason": "Equivalent: a word with MAX_BRACE_FORMS or more brace forms is refused first by the 'more brace forms than this hook reads' check, so the length test is never true here."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "EqualityOperator",
-            "original": "forms.length >= MAX_BRACE_FORMS",
-            "replacement": "forms.length > MAX_BRACE_FORMS",
-            "reason": "Equivalent: expandBraces() stops at MAX_BRACE_FORMS words and a word that reaches it is refused first by the 'more brace forms than this hook reads' check, so the length is always below the limit here."
-        },
-        {
-            "file": ".claude/hooks/guard-bash.mjs",
-            "mutator": "ConditionalExpression",
             "original": "!options || !a.startsWith('-')",
             "replacement": "true",
             "reason": "Over-refusal only: option words are read as file names too; one cannot start with `~`, `$` or `/`, so read from the root it stays inside unless it holds a `..` of its own, which only refuses more."
