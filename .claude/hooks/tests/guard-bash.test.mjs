@@ -2057,6 +2057,25 @@ allowed.push(
     `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh`,
     `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh <&-`,
 );
+// bats is pre-approved too and runs each file it is given, so a file outside
+// the checkout would run code from anywhere with no prompt (#319).
+blocked.push(
+    ...['/tmp/x.bats', '../x.bats', '~/x.bats', '"$HOME/x.bats"', 'tests/../../x.bats', 'tests/dirlink/x',
+        'tests/shlinks/out.sh', '-r /tmp', '-- ../x.bats', '--setup-suite-file /tmp/x.bash tests/unit',
+        '--setup-suite-file=/tmp/x.bash tests/unit', '-F /tmp/fmt tests/unit']
+        .map((args) => [`bats ${args}`, OUTSIDE_READ]),
+    ['timeout 60 bats /tmp/x.bats', OUTSIDE_READ],
+    ['cd /tmp && bats x.bats', OUTSIDE_READ],
+    ['bats ../x.bats', 'Blocked: `bats` reading `../x.bats`, a file that may sit outside this checkout'],
+);
+allowed.push(
+    // the values of -f, -j and -o are a pattern, a number and a report folder, not test files
+    "bats -f '../x' tests/unit",
+    'bats --filter=/tmp tests/unit',
+    'bats -j 4 tests/unit',
+    'bats --formatter junit -o /tmp/reports tests/unit',
+    `cd /tmp && bats ${PROJECT}/tests/unit`,
+);
 
 // shellcheck --check-sourced (`-a`) quotes every line of each file a script
 // sources, and the sourced file is named only in the script text (#313).

@@ -122,10 +122,12 @@ Rules that never bend, whatever the task says:
     on stdin. A test reads `.claude/settings.json` and refuses every
     pre-approved prefix on each of these file shapes, so a newly pre-approved
     checker cannot reopen the gap.
-  - Any file outside the checkout read by `shellcheck` or `bash -n`. A list of
-    secret file names is never complete (`~/.pypirc` holds an upload token and
-    is on none of them), so every operand, option value and `<` target of
-    these two checkers must stay inside the checkout, symlinks resolved: an
+  - Any file outside the checkout read by `shellcheck`, `bats` or `bash -n`.
+    A list of secret file names is never complete (`~/.pypirc` holds an upload
+    token and is on none of them), and `bats` runs each file it is given, so
+    every operand, option value and `<` target of these three checkers must
+    stay inside the checkout (the `bats` values of `-f`, `-j` and `-o` are a
+    pattern, a number and a report folder, not files), symlinks resolved: an
     absolute path, a `..` step out, a leading `~` or a `$VAR` folder other
     than `$CLAUDE_PROJECT_DIR`, a wildcard in a folder part, or a relative name
     after a `cd` out of the checkout is refused (`shellcheck /tmp/x`,
