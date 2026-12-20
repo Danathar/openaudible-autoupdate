@@ -2113,6 +2113,7 @@ blocked.push(
     ['shellcheck -xa scripts/x.sh', 'the sourced file is named only inside the script text'],
     ['shellcheck --check-sourced scripts/x.sh', 'Lint without -a; `-x` on its own is not refused'],
     ['read -r SHELLCHECK_OPTS <opts.txt', 'assigns SHELLCHECK_OPTS a value this hook cannot read'],
+    ['printf -v SHELLCHECK_OPTS %s -a', 'quotes every file a script sources). Leave SHELLCHECK_OPTS unset'],
     ['SHELLCHECK_OPTS=$OPTS shellcheck openaudible-autoupdate.sh', 'adds the words of SHELLCHECK_OPTS to its own arguments, so this hook cannot see'],
     ['SHELLCHECK_OPTS=../y shellcheck scripts/x.sh', '`shellcheck` reading `../y`'],
     // a glob in SHELLCHECK_OPTS must end in a literal script ending, not only hold one
