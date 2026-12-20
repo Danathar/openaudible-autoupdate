@@ -2141,7 +2141,8 @@ allowed.push(
     // only SHELLCHECK_OPTS itself is read by shellcheck, not a longer name holding it
     'MY_SHELLCHECK_OPTS=-a shellcheck openaudible-autoupdate.sh',
     'SHELLCHECK_OPTS_FILE=-a shellcheck openaudible-autoupdate.sh',
-    // after a cd out of the checkout, a value with no file word in it names nothing outside
+    // after a cd out of the checkout, a value with no file word in it names nothing outside; the injected
+    // input of checkerOutsideRefusal() is the one thing here that reads as a file word, so it is refused (#321)
     "cd /tmp; SHELLCHECK_OPTS=' -x'",
 );
 

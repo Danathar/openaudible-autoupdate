@@ -308,6 +308,20 @@
             "original": "/\\s+/",
             "replacement": "/\\s/",
             "reason": "Equivalent in shellcheckOptsRefusal(): splitting on single whitespace only adds empty words between a run of spaces, and the filter after the split drops every empty word, so the same words are read."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "value.split(/\\s+/).filter((w) => w !== '')",
+            "replacement": "value.split(/\\s+/)",
+            "reason": "Equivalent in shellcheckOptsRefusal(): an empty word is refused by none of the three checks that read the words. turnsOnCheckSourced() needs a leading `-`, checkSecretFileRead() finds no secret name or expansion in it, and expandBraces() drops empty words, so checkerPathLeaves() sees no form to place. The same words are refused with or without the filter."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "w !== ''",
+            "replacement": "true",
+            "reason": "Equivalent in shellcheckOptsRefusal(): this keeps every word, which is the same as no filter, and an empty word is refused by none of the checks that read the words (see the entry for the filter itself)."
         }
     ]
 }
