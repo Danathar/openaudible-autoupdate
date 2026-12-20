@@ -1866,6 +1866,8 @@ blocked.push(
         (word) => [[`shellcheck ${word}`, EXPANDS], [`bats ${word}`, 'Blocked: `bats']]
     ),
     ['shellcheck $(git ls-files "*.sh") openaudible-autoupdate.sh', EXPANDS],
+    // a glob whose last part only contains a file ending is not bounded by it: `*.sh.env` may name a secret
+    ['bats tests/unit/*.sh.env', EXPANDS],
     ['shellcheck - < .e*', EXPANDS],
     ['shellcheck --rcfile=.e* openaudible-autoupdate.sh', EXPANDS],
     ['shellcheck tests/*.sh*', EXPANDS],
@@ -2056,6 +2058,25 @@ allowed.push(
     // and a closed stdin names no file
     `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh`,
     `cd /tmp && shellcheck ${PROJECT}/openaudible-autoupdate.sh <&-`,
+);
+// bats is pre-approved too and runs each file it is given, so a file outside
+// the checkout would run code from anywhere with no prompt (#319).
+blocked.push(
+    ...['/tmp/x.bats', '../x.bats', '~/x.bats', '"$HOME/x.bats"', 'tests/../../x.bats', 'tests/dirlink/x',
+        'tests/shlinks/out.sh', '-r /tmp', '-- ../x.bats', '--setup-suite-file /tmp/x.bash tests/unit',
+        '--setup-suite-file=/tmp/x.bash tests/unit', '-F /tmp/fmt tests/unit']
+        .map((args) => [`bats ${args}`, OUTSIDE_READ]),
+    ['timeout 60 bats /tmp/x.bats', OUTSIDE_READ],
+    ['cd /tmp && bats x.bats', OUTSIDE_READ],
+    ['bats ../x.bats', 'Blocked: `bats` reading `../x.bats`, a file that may sit outside this checkout'],
+);
+allowed.push(
+    // the values of -f, -j and -o are a pattern, a number and a report folder, not test files
+    "bats -f '../x' tests/unit",
+    'bats --filter=/tmp tests/unit',
+    'bats -j 4 tests/unit',
+    'bats --formatter junit -o /tmp/reports tests/unit',
+    `cd /tmp && bats ${PROJECT}/tests/unit`,
 );
 
 // shellcheck --check-sourced (`-a`) quotes every line of each file a script

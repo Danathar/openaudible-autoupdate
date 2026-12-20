@@ -112,12 +112,15 @@
 //     secrets (.env, .netrc, keys, a saved gh/docker/podman login) as an
 //     operand, an option's value or stdin, or a word bash expands first: they
 //     print lines of the files they read (#297).
-//   - shellcheck and `bash -n` (`sh -n`, ...) reading any file outside the
-//     checkout, symlinks resolved: an operand, an option's value or a `<`
-//     target that is absolute, climbs out with `..`, starts with `~` or a
-//     `$VAR` folder other than `$CLAUDE_PROJECT_DIR`, or is relative after a
-//     `cd` out of the checkout (`shellcheck ~/.pypirc`, `bash -n <../x`). No
-//     list of secret file names covers every file outside (#309).
+//   - shellcheck, bats and `bash -n` (`sh -n`, ...) reading any file outside
+//     the checkout, symlinks resolved (bats runs the files it is given, so
+//     `bats /tmp/x.bats` would run code from outside with no prompt, #319;
+//     its -f/-j/-o values are text, not files, and are not read): an operand,
+//     an option's value or a `<` target that is absolute, climbs out with
+//     `..`, starts with `~` or a `$VAR` folder other than
+//     `$CLAUDE_PROJECT_DIR`, or is relative after a `cd` out of the checkout
+//     (`shellcheck ~/.pypirc`, `bash -n <../x`). No list of secret file names
+//     covers every file outside (#309).
 //   - shellcheck with --check-sourced in any spelling it accepts (`-a`, `-xa`,
 //     `--check-sourced`, a prefix such as `--check-sou`): it quotes every line
 //     of each file a script sources, and the script needs no file on disk
@@ -3016,13 +3019,16 @@ function checkSegment(words, state) {
     // bats sources each file it is given to find its tests, so the file's
     // top-level code runs: `bats openaudible-autoupdate.sh` runs the updater
     // under the pre-approved `bats` rule. Same for --setup-suite-file and a
-    // formatter given by path.
+    // formatter given by path. A file outside the checkout is refused like
+    // shellcheck's, since bats runs it rather than only reading it.
     if (cmd === 'bats') {
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
         const textSecret = checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:bats|bash|sh)$/);
         if (textSecret) return textSecret;
-        return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:bats|bash|sh)$/, batsTextValues(args));
+        const textValues = batsTextValues(args);
+        return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:bats|bash|sh)$/, textValues) ??
+            checkerOutsideRefusal(cmd, args.filter((_, i) => !textValues.has(i)), stdinFrom, inputs, state);
     }
     if (cmd === 'shellcheck') {
         return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
