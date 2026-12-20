@@ -287,6 +287,34 @@
             "original": "/^\\d+-?$/",
             "replacement": "/^\\d+-$/",
             "reason": "Equivalent: a descriptor target without a trailing `-` (`<&3`) is refused first as a descriptor the hook cannot see, so this regex never meets one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "word === '-'",
+            "replacement": "false",
+            "reason": "Equivalent in turnsOnCheckSourced(): for the word `-` the letter loop runs over `-`.slice(1), which is empty, so the function returns false either way."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "word.slice(1)",
+            "replacement": "word",
+            "reason": "Equivalent in turnsOnCheckSourced(): the word is known to start with `-`, which is neither `a` nor one of the value letters, so the loop steps over it and reaches the same letters."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/\\s+/",
+            "replacement": "/\\s/",
+            "reason": "Equivalent in shellcheckOptsRefusal(): splitting on single whitespace only adds empty words between a run of spaces, and the filter after the split drops every empty word, so the same words are read."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "value.split(/\\s+/).filter((w) => w !== '')",
+            "replacement": "value.split(/\\s+/)",
+            "reason": "Equivalent in shellcheckOptsRefusal(): an empty word is refused by none of the three checks that read the words. turnsOnCheckSourced() needs a leading `-`, checkSecretFileRead() finds no secret name or expansion in it, and expandBraces() drops empty words, so checkerPathLeaves() sees no form to place. The same words are refused with or without the filter."
         }
     ]
 }
