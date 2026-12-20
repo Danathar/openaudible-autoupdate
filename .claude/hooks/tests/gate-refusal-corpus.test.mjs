@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = '7afc6d4e14deba7bfa8afad8c9360cc40a6fa82f6f8f60299e863226ac7c38aa';
+const CORPUS_SHA256 = '2a14e453e78403860a0ddca4bb225fd3fdfebfa7eed5dc3e988276a373a252a9';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -40,7 +40,9 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // `bash -n` are refused on a file outside the checkout (an operand or a `<`
 // target), so the checker-outside-* and checker-bash-n-outside-* rows are no
 // gaps. The redirect-*-git-config and redirect-append-git-hook rows are write
-// redirections on git like the ones above. shellcheck --check-sourced is
+// redirections on git like the ones above, and so are the
+// redirect-*-hook-script* and redirect-write-any-file* rows: no file name is
+// exempt, the hook itself and notes.txt alike. shellcheck --check-sourced is
 // refused in every spelling, and SHELLCHECK_OPTS is read as shellcheck words
 // wherever it is assigned, so no checker-check-sourced-* row is a gap; an
 // xargs that runs shellcheck is refused, so no checker-xargs-* row is either.
