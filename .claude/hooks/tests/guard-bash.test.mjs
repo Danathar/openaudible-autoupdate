@@ -2109,6 +2109,16 @@ blocked.push(
     ['SHELLCHECK_OPTS=-a make lint', OPTS],
     ['read SHELLCHECK_OPTS <opts.txt', OPTS],
     ['printf -v SHELLCHECK_OPTS %s -a', OPTS],
+    // each part of the reasons is pinned, so a reason cut short shows (#321)
+    ['shellcheck -xa scripts/x.sh', 'the sourced file is named only inside the script text'],
+    ['shellcheck --check-sourced scripts/x.sh', 'Lint without -a; `-x` on its own is not refused'],
+    ['read -r SHELLCHECK_OPTS <opts.txt', 'assigns SHELLCHECK_OPTS a value this hook cannot read'],
+    ['SHELLCHECK_OPTS=$OPTS shellcheck openaudible-autoupdate.sh', 'adds the words of SHELLCHECK_OPTS to its own arguments, so this hook cannot see'],
+    ['SHELLCHECK_OPTS=../y shellcheck scripts/x.sh', '`shellcheck` reading `../y`'],
+    // a glob in SHELLCHECK_OPTS must end in a literal script ending, not only hold one
+    ["SHELLCHECK_OPTS='*.sh*' shellcheck openaudible-autoupdate.sh", 'a word bash expands before shellcheck reads it'],
+    // every SHELLCHECK_OPTS assignment in front of a command is read, not only the first
+    ['SHELLCHECK_OPTS=-x SHELLCHECK_OPTS+=-a shellcheck scripts/x.sh', OPTS],
 );
 allowed.push(
     'shellcheck -x scripts/x.sh',
@@ -2125,6 +2135,13 @@ allowed.push(
     'export SHELLCHECK_OPTS=-x',
     // searching for the name assigns nothing
     'grep -n SHELLCHECK_OPTS docs/security/SECURITY-AI.md',
+    // `--c` is short for both --color and --check-sourced, so shellcheck rejects it as ambiguous (#321)
+    'shellcheck --c openaudible-autoupdate.sh',
+    // only SHELLCHECK_OPTS itself is read by shellcheck, not a longer name holding it
+    'MY_SHELLCHECK_OPTS=-a shellcheck openaudible-autoupdate.sh',
+    'SHELLCHECK_OPTS_FILE=-a shellcheck openaudible-autoupdate.sh',
+    // after a cd out of the checkout, a value with no file word in it names nothing outside
+    "cd /tmp; SHELLCHECK_OPTS=' -x'",
 );
 
 // xargs hands shellcheck and bats files read at run time, which no word of the line names (#313).
@@ -2230,6 +2247,15 @@ blocked.push(
     ['f() { git log --stdin; }; f <../revs', CALL],
     ['f() { git log -1; }; timeout 5 f >out.txt', CALL],
     ['f() { git log -1; }; if true; then f >out.txt; fi', CALL],
+    // the head of a definition in each spacing bash accepts, and a name longer than one letter (#321)
+    ['function fn { git diff HEAD; }; fn >.env', CALL],
+    ['function  f { git diff HEAD; }; f >.env', CALL],
+    ['function fn(){ git diff HEAD; }; fn >.env', CALL],
+    ['function f ( ) { git diff HEAD; }; f >.env', CALL],
+    ['fn(){ git diff HEAD; }; fn >.env', CALL],
+    ['fn ( ) { git diff HEAD; }; fn >.env', CALL],
+    // a name only the `function` keyword defines (`@` stops a `NAME ()` head), with no space before the body
+    ['function a@b(){ git diff HEAD; }; a@b >.env', CALL],
     // the body calls a function that runs git, defined before or after it
     ['g() { git diff HEAD; }; f() { g; }; f >.env', CALL],
     ['f() { g; }; g() { git diff HEAD; }; f >.env', CALL],
@@ -2245,6 +2271,9 @@ blocked.push(
     ["eval 'git log --stdin' <.env", CALL],
     ['eval git log --stdin <~/.netrc', CALL],
     ['builtin eval git diff HEAD >out.txt', CALL],
+    // git in any segment of the eval text, or in a substitution inside it (#321)
+    ["eval 'echo hi; git diff HEAD' >.env", CALL],
+    ["eval 'echo $(git diff HEAD)' >.env", CALL],
     ['{ eval git diff HEAD; } >.env', GROUP],
     ['( eval git diff HEAD ) >.env', GROUP],
     ["f() { git diff HEAD; }; eval 'f >.env'", CALL],
@@ -2277,6 +2306,8 @@ allowed.push(
     "eval 'echo hi' >out.txt; git log -1",
     "eval 'f() { git diff HEAD; }'; f 2>&1",
     "eval 'f() { echo hi; }'; f >out.txt",
+    // only eval runs its arguments as commands: git as an echo argument runs nothing (#321)
+    '{ echo git diff HEAD; } >out.txt',
 );
 
 for (const command of allowed) {
