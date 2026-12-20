@@ -2105,6 +2105,38 @@ allowed.push(
     // searching for the name assigns nothing
     'grep -n SHELLCHECK_OPTS docs/security/SECURITY-AI.md',
 );
+// Each of these pins one way the --check-sourced and SHELLCHECK_OPTS checks
+// above could drift without a listed case noticing (the mutation check on #314
+// found them).
+blocked.push(
+    // each refusal says why and what to do instead
+    ['shellcheck -a openaudible-autoupdate.sh',
+        'and the sourced file is named only inside the script text ' +
+        "(`shellcheck -x -a - <<<'source ./.env'` prints .env). Lint without -a; `-x` on its own is not refused."],
+    ['read SHELLCHECK_OPTS <opts.txt',
+        'assigns SHELLCHECK_OPTS a value this hook cannot read, and shellcheck adds its words to its own arguments ' +
+        '(`-a` there quotes every file a script sources). Leave SHELLCHECK_OPTS unset.'],
+    ['SHELLCHECK_OPTS=$X shellcheck scripts/x.sh',
+        'Blocked: `SHELLCHECK_OPTS=$X` holds a word bash expands first; shellcheck adds the words of SHELLCHECK_OPTS ' +
+        'to its own arguments, so this hook cannot see what it would read. Spell the value out.'],
+    ['SHELLCHECK_OPTS=`x` shellcheck scripts/x.sh', 'holds a word bash expands first'],
+    // the secret-file and outside-the-checkout refusals name shellcheck
+    ['SHELLCHECK_OPTS=./.env shellcheck scripts/x.sh', '`shellcheck` reading `./.env`, a file that can hold secrets'],
+    ['SHELLCHECK_OPTS=../x shellcheck scripts/x.sh', '`shellcheck` reading `../x`, a file that may sit outside'],
+    // a wildcard name must end in a literal script ending, not merely hold one
+    ["SHELLCHECK_OPTS='*.sh*' shellcheck openaudible-autoupdate.sh", 'a word bash expands before shellcheck reads it'],
+    // every SHELLCHECK_OPTS word in front of a command is read, not only the first
+    ['SHELLCHECK_OPTS=-x SHELLCHECK_OPTS+=-a shellcheck scripts/x.sh', OPTS],
+);
+allowed.push(
+    // `--c` is a prefix of --color too, so it is not --check-sourced
+    'shellcheck --c openaudible-autoupdate.sh',
+    // only SHELLCHECK_OPTS itself is read: a longer name is another variable
+    'XSHELLCHECK_OPTS=-a shellcheck openaudible-autoupdate.sh',
+    'SHELLCHECK_OPTSX=-a shellcheck openaudible-autoupdate.sh',
+    // after a `cd` out of the checkout SHELLCHECK_OPTS reads no input file of its own
+    `cd /tmp && SHELLCHECK_OPTS=-x shellcheck ${PROJECT}/openaudible-autoupdate.sh`,
+);
 
 // xargs hands shellcheck and bats files read at run time, which no word of the line names (#313).
 blocked.push(
@@ -2256,6 +2288,27 @@ allowed.push(
     "eval 'echo hi' >out.txt; git log -1",
     "eval 'f() { git diff HEAD; }'; f 2>&1",
     "eval 'f() { echo hi; }'; f >out.txt",
+);
+// Each of these pins one way the function and eval reading above could drift
+// without a listed case noticing (the mutation check on #314 found them).
+blocked.push(
+    // a function name of more than one letter, and every spacing bash accepts around it
+    ['function fn { git diff HEAD; }; fn >.env', CALL],
+    ['function  fn { git diff HEAD; }; fn >.env', CALL],
+    ['function fn () { git diff HEAD; }; fn >.env', CALL],
+    ['function fn( ) { git diff HEAD; }; fn >.env', CALL],
+    ['function fn(){ git diff HEAD; }; fn >.env', CALL],
+    ['fn ( ) { git diff HEAD; }; fn >.env', CALL],
+    ['fn(){ git diff HEAD; }; fn >.env', CALL],
+    // `function` also takes a name the `NAME()` form cannot (`+`), with the body right after `()`
+    ['function f+(){ git diff HEAD; }; f+ >.env', CALL],
+    // eval text runs git when any one of its commands does, or a substitution in it
+    ["eval 'echo hi; git diff HEAD' >.env", CALL],
+    ["eval 'echo $(git diff HEAD)' >.env", CALL],
+);
+allowed.push(
+    // a body that only names git, not as its command or through eval, runs no git
+    'f() { echo git log -1; }; f >out.txt',
 );
 
 for (const command of allowed) {

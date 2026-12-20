@@ -287,6 +287,34 @@
             "original": "/^\\d+-?$/",
             "replacement": "/^\\d+-$/",
             "reason": "Equivalent: a descriptor target without a trailing `-` (`<&3`) is refused first as a descriptor the hook cannot see, so this regex never meets one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "word === '-'",
+            "replacement": "false",
+            "reason": "Equivalent: for the word `-` the letter loop after it reads `word.slice(1)`, which is empty, so turnsOnCheckSourced() returns false either way."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "word.slice(1)",
+            "replacement": "word",
+            "reason": "Equivalent: the extra first letter is always `-`, which is neither `a` nor a shellcheck option letter that takes a value, so the loop goes on to the same letters."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "value.split(/\\s+/).filter((w) => w !== '')",
+            "replacement": "value.split(/\\s+/)",
+            "reason": "Equivalent: the only words the filter drops are empty ones from leading or trailing spaces, and an empty word turns on no option, names no secret file and leaves no checkout, also after a `cd` out of it."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/\\s+/",
+            "replacement": "/\\s/",
+            "reason": "Equivalent: splitting at each blank instead of each run of blanks only adds empty words, which the filter after it drops."
         }
     ]
 }
