@@ -1866,6 +1866,8 @@ blocked.push(
         (word) => [[`shellcheck ${word}`, EXPANDS], [`bats ${word}`, 'Blocked: `bats']]
     ),
     ['shellcheck $(git ls-files "*.sh") openaudible-autoupdate.sh', EXPANDS],
+    // a glob whose last part only contains a file ending is not bounded by it: `*.sh.env` may name a secret
+    ['bats tests/unit/*.sh.env', EXPANDS],
     ['shellcheck - < .e*', EXPANDS],
     ['shellcheck --rcfile=.e* openaudible-autoupdate.sh', EXPANDS],
     ['shellcheck tests/*.sh*', EXPANDS],
