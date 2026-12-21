@@ -3121,7 +3121,14 @@ function checkSegment(words, state) {
         }
         // A -c after the first operand is only a positional parameter: the operand
         // is the script file, read (and printed on a parse error) like any other.
-        if (scripts.length && (cmd === 'fish' || leadingCIndex(args) !== -1)) return null;
+        if (scripts.length && (cmd === 'fish' || leadingCIndex(args) !== -1)) {
+            // `bash -n -c true >.claude/hooks/guard-bash.mjs` still matches the pre-approved `bash -n`
+            // row, and the shell opens the file for writing before it starts, so refuse the write here too.
+            const written = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))
+                ? approvedWriteRefusal(`${cmd} -n`, outs)
+                : null;
+            return written ?? null;
+        }
         // Without -c the shell reads its script from an operand or stdin, and
         // prints the lines it cannot parse, under `bash -n` with no prompt.
         // The stdin word is refused when bash expands it (`bash -n < .e*`).

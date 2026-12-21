@@ -2202,6 +2202,11 @@ blocked.push(
     ['bats --version >notes.txt', WRITE],
     ['bats tests/unit 1<>notes.txt', WRITE],
     ['bash -n openaudible-autoupdate.sh >notes.txt', WRITE],
+    ['bash -n -c true >notes.txt', WRITE],
+    ['bash -n -c true >.claude/hooks/guard-bash.mjs', WRITE],
+    ['bash -n -c true 1<>notes.txt', WRITE],
+    ['sh -n -c true >>notes.txt', WRITE],
+    ['bash -nc true >notes.txt', WRITE],
     ['node --test .claude/hooks/tests/ >notes.txt', WRITE],
     ['timeout 5 shellcheck --version >notes.txt', WRITE],
     // bats settings by environment variable
