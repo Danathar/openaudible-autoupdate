@@ -2216,6 +2216,17 @@ blocked.push(
     ['env BATS_FORMATTER=/tmp/x bats tests/unit', 'BATS_FORMATTER'],
     ['BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs bats --report-formatter tap tests/unit', 'BATS_REPORT_FILENAME'],
     ['BATS_LIB_PATH=/tmp/x bats tests/unit', 'BATS_LIB_PATH'],
+    // nodejs, fish and a -n inside a cluster take the same write refusal, and
+    // each part of the reasons is pinned, so a reason cut short shows (#326)
+    ['nodejs --test .claude/hooks/tests/ >notes.txt', 'on `nodejs --test`'],
+    ['fish -n -c true >notes.txt', 'on `fish -n`'],
+    ['bash -xn -c true >notes.txt', 'on `bash -n`'],
+    ['bash -n openaudible-autoupdate.sh >out.txt', 'on `bash -n`'],
+    ['shellcheck --version >out.txt', 'must not write any file, the hook that gates Bash included'],
+    ['BATS_LIB_PATH+=/tmp/x bats tests/unit', 'Blocked: `bats` run with BATS_LIB_PATH set: bats reads its settings'],
+    ['export BATS_LIB_PATH=/tmp/x; bats tests/unit', 'BATS_REPORT_FILENAME writes the report to the file it names'],
+    ['env BATS_LIB_PATH=/tmp/x bats tests/unit', 'BATS_LIB_PATH loads code from the folders it names'],
+    ['BATS_LIB_PATH=/tmp/y bats tests/unit', 'Leave the BATS_* variables unset and pass any option'],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
     ['timeout 5 git log -1 >out.txt', WRITE],
@@ -2341,6 +2352,13 @@ allowed.push(
     "eval 'f() { echo hi; }'; f >out.txt",
     // only eval runs its arguments as commands: git as an echo argument runs nothing (#321)
     '{ echo git diff HEAD; } >out.txt',
+    // only a variable that starts with BATS_ is a bats setting, and only an
+    // option word that starts with - is a -n flag (#326)
+    'MY_BATS_X=1 bats tests/unit',
+    'bash -c true x-n >notes.txt',
+    "bash -c 'echo \"$1\"' _ -n1 >notes.txt",
+    // fish takes -c after an operand too, so the operand is only an argument, not a file it reads
+    'fish -n /tmp/x.fish -c true',
 );
 
 for (const command of allowed) {

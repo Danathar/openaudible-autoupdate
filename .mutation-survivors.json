@@ -315,6 +315,34 @@
             "original": "value.split(/\\s+/).filter((w) => w !== '')",
             "replacement": "value.split(/\\s+/)",
             "reason": "Equivalent in shellcheckOptsRefusal(): an empty word is refused by none of the three checks that read the words. turnsOnCheckSourced() needs a leading `-`, checkSecretFileRead() finds no secret name or expansion in it, and expandBraces() drops empty words, so checkerPathLeaves() sees no form to place. The same words are refused with or without the filter."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/\\+$/",
+            "replacement": "/\\+/",
+            "reason": "Equivalent at both sites (batsEnvRefusal() and noteAssigned()): the name is a shell variable name, which can hold a + only as the last character of a `NAME+=` append, so removing the first + and removing a trailing + give the same name."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name) || BATS_ENV.test(name)",
+            "replacement": "true",
+            "reason": "Equivalent in the export branch of checkCommand(): it only decides which exported names are kept in state.exportedEnv, and every reader of that map (checkGit(), checkNode(), batsEnvRefusal()) looks up names by these same patterns, so an extra name kept there is never read."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "Regex",
+            "original": "/^(GIT_CONFIG_|GIT_SSH)/i",
+            "replacement": "/(GIT_CONFIG_|GIT_SSH)/i",
+            "reason": "Equivalent in the export branch (an extra name kept in state.exportedEnv is never read, see the entry above) and harmless over-refusal in checkGit(), where a push with any name containing GIT_SSH or GIT_CONFIG_ would be refused as well."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "written",
+            "replacement": "true",
+            "reason": "Equivalent in the `bash -n` branch of checkCommand(): returning null early when no file is written skips only the two checks below it, and both run only when the call is not a syntax check (!syntaxOnly), so they return nothing for a -n call either way."
         }
     ]
 }
