@@ -321,14 +321,14 @@
             "mutator": "Regex",
             "original": "/\\+$/",
             "replacement": "/\\+/",
-            "reason": "Equivalent at both sites (batsEnvRefusal() and noteAssigned()): the name is a shell variable name, which can hold a + only as the last character of a `NAME+=` append, so removing the first + and removing a trailing + give the same name."
+            "reason": "Equivalent at each site (batsEnvRefusal(), noteAssigned() and the WATCHED_ENV match in the export branch of checkCommand()): the name is a shell variable name, which can hold a + only as the last character of a `NAME+=` append, so removing the first + and removing a trailing + give the same name."
         },
         {
             "file": ".claude/hooks/guard-bash.mjs",
             "mutator": "ConditionalExpression",
-            "original": "/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name) || BATS_ENV.test(name)",
+            "original": "/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\\+$/, '')) || BATS_ENV.test(name)",
             "replacement": "true",
-            "reason": "Equivalent in the export branch of checkCommand(): it only decides which exported names are kept in state.exportedEnv, and every reader of that map (checkGit(), checkNode(), batsEnvRefusal()) looks up names by these same patterns, so an extra name kept there is never read."
+            "reason": "Equivalent in the export branch of checkCommand(): it only decides which exported names are kept in state.exportedEnv, and every reader of that map (checkGit(), checkNode(), batsEnvRefusal()) looks up names by these same patterns, so an extra name kept there is never read. The filter matches WATCHED_ENV on the name without a trailing `+`, because riskyEnv() reads `PAGER+` as PAGER and WATCHED_ENV anchors PAGER$; the blocked rows for `export PAGER+=...; git log` and the like pin that."
         },
         {
             "file": ".claude/hooks/guard-bash.mjs",

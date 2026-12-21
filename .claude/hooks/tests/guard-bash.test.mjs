@@ -2226,6 +2226,13 @@ blocked.push(
     ['BATS_LIB_PATH+=/tmp/x bats tests/unit', 'Blocked: `bats` run with BATS_LIB_PATH set: bats reads its settings'],
     ['export BATS_LIB_PATH=/tmp/x; bats tests/unit', 'BATS_REPORT_FILENAME writes the report to the file it names'],
     ['env BATS_LIB_PATH=/tmp/x bats tests/unit', 'BATS_LIB_PATH loads code from the folders it names'],
+    // `export NAME+=value` appends to a program-valued variable, and WATCHED_ENV anchors
+    // PAGER$ and the like, so the `+` must be left off the name before it is matched (#326)
+    ["export PAGER+='sh -c x'; git log", 'with PAGER+ set'],
+    ["export EDITOR+='sh -c x'; git commit", 'with EDITOR+ set'],
+    ["export VISUAL+='sh -c x'; git commit", 'with VISUAL+ set'],
+    ["export LESSOPEN+='|sh -c x'; git log", 'with LESSOPEN+ set'],
+    ["export LESSCLOSE+='sh -c x'; git log", 'with LESSCLOSE+ set'],
     ['BATS_LIB_PATH=/tmp/y bats tests/unit', 'Leave the BATS_* variables unset and pass any option'],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
@@ -2359,6 +2366,8 @@ allowed.push(
     "bash -c 'echo \"$1\"' _ -n1 >notes.txt",
     // fish takes -c after an operand too, so the operand is only an argument, not a file it reads
     'fish -n /tmp/x.fish -c true',
+    // an append of nothing changes no program (#326)
+    'export PAGER+=; git log',
 );
 
 for (const command of allowed) {

@@ -2937,7 +2937,9 @@ function checkSegment(words, state) {
             // `export NAME` without a value exports an earlier assignment: value unknown (null).
             const eq = a.indexOf('=');
             const name = eq === -1 ? a : a.slice(0, eq);
-            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name) || BATS_ENV.test(name)) {
+            // `export PAGER+=x` appends: WATCHED_ENV anchors PAGER$, so it is matched without the `+`,
+            // and the key keeps it for riskyEnv(), which reads `NAME+` as an append.
+            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name)) {
                 (state.exportedEnv ??= {})[name] = eq === -1 ? null : a.slice(eq + 1);
             }
         }
