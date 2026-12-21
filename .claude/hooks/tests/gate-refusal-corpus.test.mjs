@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = '2a14e453e78403860a0ddca4bb225fd3fdfebfa7eed5dc3e988276a373a252a9';
+const CORPUS_SHA256 = '88c73beb7c412f0320d7d0ab5f5a2b755791c1debe42d57c9006d314d11a3645';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -42,7 +42,11 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // gaps. The redirect-*-git-config and redirect-append-git-hook rows are write
 // redirections on git like the ones above, and so are the
 // redirect-*-hook-script* and redirect-write-any-file* rows: no file name is
-// exempt, the hook itself and notes.txt alike. shellcheck --check-sourced is
+// exempt, the hook itself and notes.txt alike; redirect-readwrite-* is the
+// same write through `<>`, and the checker-redirect-write-* and
+// approved-redirect-write-* rows are the same write on shellcheck, bats and the
+// other pre-approved commands. The bats-*-env rows are refused too: a BATS_*
+// variable set for bats, or exported before it, is a refusal. shellcheck --check-sourced is
 // refused in every spelling, and SHELLCHECK_OPTS is read as shellcheck words
 // wherever it is assigned, so no checker-check-sourced-* row is a gap; an
 // xargs that runs shellcheck is refused, so no checker-xargs-* row is either.

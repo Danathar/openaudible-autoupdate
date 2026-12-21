@@ -146,6 +146,14 @@
 //     text) and on an `eval` whose text runs git (`eval git diff HEAD >.env`,
 //     `eval 'git log --stdin' <.env`, `f() { ...; }; eval 'f >.env'`): bash
 //     applies them to every command the body or the text runs (#313).
+//   - a write redirection on shellcheck, bats, `bash -n` or `node --test`
+//     (`shellcheck --version >.claude/hooks/guard-bash.mjs` truncates the hook
+//     before the checker starts), whatever the file. The reader counts a
+//     read-write open (`1<>FILE`, `2<>FILE`) as a write, so git is refused
+//     that too.
+//   - a BATS_* variable set for bats, on its own command or exported earlier
+//     (`BATS_FORMATTER=/tmp/x bats tests/unit` runs the program it names,
+//     `BATS_REPORT_FILENAME=FILE` writes the report there).
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
@@ -1779,6 +1787,39 @@ function gitRedirectRefusal(outs, stdinFrom, inputs) {
 }
 
 /**
+ * A write redirection on a pre-approved command that is no git (shellcheck,
+ * bats, `bash -n`, `node --test`). The shell opens the file for writing before
+ * the command starts, so `shellcheck --version >.claude/hooks/guard-bash.mjs`
+ * replaces the hook whatever the checker prints. No file name is exempt. The
+ * shared reader reports a read-write open (`1<>FILE`, `2<>FILE`) as a write
+ * too, since the command's output lands over the start of the file.
+ */
+function approvedWriteRefusal(what, outs) {
+    const written = (outs ?? []).find(writesPath);
+    if (written === undefined) return null;
+    return block(
+        `Blocked: \`>${written}\` on \`${what}\`: the shell opens that file for writing before the command starts, ` +
+            `so a pre-approved command must not write any file, the hook that gates Bash included. ${WRITE_ADVICE}`
+    );
+}
+
+// Environment variables bats reads. BATS_FORMATTER names a program bats runs as its formatter,
+// BATS_REPORT_FILENAME a file its report is written to, BATS_LIB_PATH a folder it loads libraries from.
+const BATS_ENV = /^BATS_/;
+
+/** A refusal for a BATS_* variable set for bats, on its own command or exported earlier, or null. */
+function batsEnvRefusal(inlineEnv, exportedEnv) {
+    const name = Object.keys({ ...(exportedEnv ?? {}), ...inlineEnv }).find((k) => BATS_ENV.test(k));
+    if (name === undefined) return null;
+    return block(
+        `Blocked: \`bats\` run with ${name.replace(/\+$/, '')} set: bats reads its settings from BATS_* variables, and ` +
+            'BATS_FORMATTER runs the program it names, BATS_REPORT_FILENAME writes the report to the file it names ' +
+            'and BATS_LIB_PATH loads code from the folders it names, the same as -F, --output and --lib-path. ' +
+            'Leave the BATS_* variables unset and pass any option on the command line, where it is checked.'
+    );
+}
+
+/**
  * Whether a segment runs git, read through reserved words, assignments and
  * wrappers: git itself, a call of a shell function in `functions` (whose body
  * runs git), or an `eval` whose text runs git.
@@ -2896,7 +2937,7 @@ function checkSegment(words, state) {
             // `export NAME` without a value exports an earlier assignment: value unknown (null).
             const eq = a.indexOf('=');
             const name = eq === -1 ? a : a.slice(0, eq);
-            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name)) {
+            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name) || BATS_ENV.test(name)) {
                 (state.exportedEnv ??= {})[name] = eq === -1 ? null : a.slice(eq + 1);
             }
         }
@@ -3011,7 +3052,10 @@ function checkSegment(words, state) {
                 'program. Run git without clearing the environment.'
         );
     }
-    if (cmd === 'node' || cmd === 'nodejs') return checkNode(cmd, args, { ...(state.exportedEnv ?? {}), ...inlineEnv });
+    if (cmd === 'node' || cmd === 'nodejs') {
+        return checkNode(cmd, args, { ...(state.exportedEnv ?? {}), ...inlineEnv }) ??
+            (args.includes('--test') ? approvedWriteRefusal(`${cmd} --test`, outs) : null);
+    }
     if (mayNameScript(w[0])) return checkUpdaterRun(envPath, state, `Running ${w[0]}`);
     if (cmd === 'source' || cmd === '.') {
         return args.some(mayNameScript) ? checkUpdaterRun(envPath, state, `Sourcing ${args.find(mayNameScript)}`) : null;
@@ -3022,19 +3066,23 @@ function checkSegment(words, state) {
     // formatter given by path. A file outside the checkout is refused like
     // shellcheck's, since bats runs it rather than only reading it.
     if (cmd === 'bats') {
+        const envRefusal = batsEnvRefusal(inlineEnv, state.exportedEnv);
+        if (envRefusal) return envRefusal;
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
         const textSecret = checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:bats|bash|sh)$/);
         if (textSecret) return textSecret;
         const textValues = batsTextValues(args);
         return checkSecretFileRead(cmd, args, stdinFrom, /\.(?:bats|bash|sh)$/, textValues) ??
-            checkerOutsideRefusal(cmd, args.filter((_, i) => !textValues.has(i)), stdinFrom, inputs, state);
+            checkerOutsideRefusal(cmd, args.filter((_, i) => !textValues.has(i)), stdinFrom, inputs, state) ??
+            approvedWriteRefusal(cmd, outs);
     }
     if (cmd === 'shellcheck') {
         return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
             checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/) ??
             checkSourcedRefusal(args) ??
-            checkerOutsideRefusal(cmd, args, stdinFrom, inputs, state);
+            checkerOutsideRefusal(cmd, args, stdinFrom, inputs, state) ??
+            approvedWriteRefusal(cmd, outs);
     }
     if (SHELLS.has(cmd)) {
         // `bash -n` is pre-approved in .claude/settings.json because -n parses a
@@ -3073,7 +3121,14 @@ function checkSegment(words, state) {
         }
         // A -c after the first operand is only a positional parameter: the operand
         // is the script file, read (and printed on a parse error) like any other.
-        if (scripts.length && (cmd === 'fish' || leadingCIndex(args) !== -1)) return null;
+        if (scripts.length && (cmd === 'fish' || leadingCIndex(args) !== -1)) {
+            // `bash -n -c true >.claude/hooks/guard-bash.mjs` still matches the pre-approved `bash -n`
+            // row, and the shell opens the file for writing before it starts, so refuse the write here too.
+            const written = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))
+                ? approvedWriteRefusal(`${cmd} -n`, outs)
+                : null;
+            return written ?? null;
+        }
         // Without -c the shell reads its script from an operand or stdin, and
         // prints the lines it cannot parse, under `bash -n` with no prompt.
         // The stdin word is refused when bash expands it (`bash -n < .e*`).
@@ -3086,6 +3141,8 @@ function checkSegment(words, state) {
         if (syntaxOnly) {
             const outside = checkerOutsideRefusal(`${cmd} -n`, args, stdinFrom, inputs, state);
             if (outside) return outside;
+            const written = approvedWriteRefusal(`${cmd} -n`, outs);
+            if (written) return written;
         }
         const target = args.find(mayNameScript);
         if (!syntaxOnly && target !== undefined) return checkUpdaterRun(envPath, state, `\`${cmd} ${target}\``);
