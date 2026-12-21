@@ -131,6 +131,13 @@
 //     `-a`, a secret file, a file outside the checkout or a word bash expands
 //     is refused, and an assignment by read, printf -v and the like is refused
 //     outright (#313).
+//   - a redirection that writes a path on bats, shellcheck or `bash -n`
+//     (`bats --version >.claude/hooks/guard-bash.mjs` truncates the hook before
+//     bats runs, and bats prints text of the agent's choosing), and BATS_FORMATTER
+//     (a program bats runs, unless it is pretty, tap, tap13, junit or cat) or
+//     BATS_REPORT_FILENAME (a file bats writes) set in any way: in front of a
+//     command, as a statement, with export/declare/..., or by read, printf -v
+//     and the like (#325).
 //   - a redirection that writes a path on git (`git diff HEAD >.env`
 //     truncates the file before git runs), and an input redirection on git
 //     from a file outside the checkout, a word bash rewrites or a file that
@@ -579,6 +586,9 @@ function noteAssigned(name, what, state) {
                 'words to its own arguments (`-a` there quotes every file a script sources). Leave SHELLCHECK_OPTS unset.'
         );
     }
+    // `read BATS_FORMATTER`, `printf -v BATS_REPORT_FILENAME`: a value this hook cannot read; see batsEnvRefusal().
+    const batsEnv = batsEnvRefusal(base, undefined, what);
+    if (batsEnv) return batsEnv;
     // `read 'a[HOME=7]'`: the subscript of the name assigned is arithmetic.
     const subscript = /^[A-Za-z_][A-Za-z0-9_]*\[([\s\S]*)\]/.exec(name);
     return subscript === null ? null : noteEach(arithmeticTextNames(subscript[1]), what, state);
@@ -1623,6 +1633,39 @@ function shellcheckOptsInline(inlineEnv, state) {
     return null;
 }
 
+// bats reads two settings from its environment that act like options this hook
+// refuses on the command line: BATS_FORMATTER names the program bats runs as its
+// formatter (a path is run, so `BATS_FORMATTER=/tmp/x bats tests/unit` runs a file
+// outside the checkout), and BATS_REPORT_FILENAME the file bats writes its report
+// to (so it can replace the hook). Only the formatter names bats ships stay
+// allowed; no report file does. A key `NAME+` is a `NAME+=value` assignment.
+const BATS_ENV = /^(BATS_FORMATTER|BATS_REPORT_FILENAME)\+?$/;
+const BATS_FORMATTER_NAMES = /^(?:pretty|tap|tap13|junit|cat)$/;
+
+/** The refusal for `name` set to `value` when it is a bats setting this hook refuses; null for any other name. */
+function batsEnvRefusal(name, value, what) {
+    const m = BATS_ENV.exec(name);
+    if (m === null) return null;
+    const known = m[1] === 'BATS_FORMATTER' && !name.endsWith('+') && value !== undefined && BATS_FORMATTER_NAMES.test(value);
+    if (known) return null;
+    return block(
+        `Blocked: \`${what}\` sets ${m[1]}, which bats reads as ` +
+            (m[1] === 'BATS_FORMATTER'
+                ? 'the program to run as its formatter (a path runs a file, as `-F` does).'
+                : 'the file to write its report to (it can replace the guard hook).') +
+            ' Leave it unset; only the bats formatter names pretty, tap, tap13, junit and cat are accepted in BATS_FORMATTER.'
+    );
+}
+
+/** batsEnvRefusal() for each NAME=value word of a segment, or null. */
+function batsEnvInline(inlineEnv) {
+    for (const [name, value] of Object.entries(inlineEnv)) {
+        const r = batsEnvRefusal(name, value, `${name}=${value}`);
+        if (r) return r;
+    }
+    return null;
+}
+
 // A named fd word (`{fd}`, `{a[1]}`) right before a redirection, starting a word.
 const NAMED_FD_BEFORE = /(?:^|[ \t\n;&|()])\{[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\}$/;
 
@@ -1776,6 +1819,23 @@ function gitRedirectRefusal(outs, stdinFrom, inputs) {
         );
     }
     return null;
+}
+
+/**
+ * A write redirection on a pre-approved checker or test runner (`bats --version
+ * >.claude/hooks/guard-bash.mjs`, `shellcheck --version >notes.txt`). The shell
+ * opens the file for writing before the command starts, so it is truncated
+ * whatever the command prints, and a pre-approved command that prints text of
+ * the agent's choosing replaces the hook with it. No path qualifies.
+ */
+function checkerWriteRefusal(what, outs) {
+    const written = (outs ?? []).find(writesPath);
+    if (written === undefined) return null;
+    return block(
+        `Blocked: \`>${written}\` on ${what}: the shell opens that file for writing before ${what} starts, so it is ` +
+            `truncated whatever ${what} then prints (\`${what} --version >.claude/hooks/guard-bash.mjs\` replaces the ` +
+            `hook). ${WRITE_ADVICE}`
+    );
 }
 
 /**
@@ -2629,7 +2689,7 @@ function checkSegment(words, state) {
             if (name !== undefined) return blockSettingsEnvOverwrite(`${name}=${inlineEnv[name]}`);
             const home = Object.keys(inlineEnv).find((k) => CONFIG_HOME_ENV.test(k));
             if (home !== undefined) return blockConfigHome(`${home}=${inlineEnv[home]}`);
-            const optsRefusal = shellcheckOptsInline(inlineEnv, state);
+            const optsRefusal = shellcheckOptsInline(inlineEnv, state) ?? batsEnvInline(inlineEnv);
             if (optsRefusal) return optsRefusal;
             // PATH is exported already, so `PATH=planted:$PATH; git log` reaches the git after it.
             if (Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) state.pathChanged = true;
@@ -2812,7 +2872,7 @@ function checkSegment(words, state) {
     }
 
     // `SHELLCHECK_OPTS=-a shellcheck ...`, also through `env`; see shellcheckOptsRefusal().
-    const optsRefusal = shellcheckOptsInline(inlineEnv, state);
+    const optsRefusal = shellcheckOptsInline(inlineEnv, state) ?? batsEnvInline(inlineEnv);
     if (optsRefusal) return optsRefusal;
     const cmd = basename(w[0]);
     const args = w.slice(1);
@@ -2857,7 +2917,8 @@ function checkSegment(words, state) {
                 if (r) return r;
             }
             if (eq !== -1) {
-                const r = noteIntegerValue(name, [a.slice(eq + 1)], `${cmd} ${a}`, state);
+                const r = batsEnvRefusal(name, a.slice(eq + 1), `${cmd} ${a}`) ??
+                    noteIntegerValue(name, [a.slice(eq + 1)], `${cmd} ${a}`, state);
                 if (r) return r;
             }
             if (unexports && removesSettingsEnv(eq === -1 ? a : a.slice(0, eq))) {
@@ -3022,6 +3083,8 @@ function checkSegment(words, state) {
     // formatter given by path. A file outside the checkout is refused like
     // shellcheck's, since bats runs it rather than only reading it.
     if (cmd === 'bats') {
+        const written = checkerWriteRefusal(cmd, outs);
+        if (written) return written;
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
         const textSecret = checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:bats|bash|sh)$/);
@@ -3034,6 +3097,7 @@ function checkSegment(words, state) {
         return checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:sh|bash|bats)$/) ??
             checkSecretFileRead(cmd, args, stdinFrom, /\.(?:sh|bash|bats)$/) ??
             checkSourcedRefusal(args) ??
+            checkerWriteRefusal(cmd, outs) ??
             checkerOutsideRefusal(cmd, args, stdinFrom, inputs, state);
     }
     if (SHELLS.has(cmd)) {
@@ -3084,6 +3148,8 @@ function checkSegment(words, state) {
         const syntaxOnly = args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
         // The pre-approved `bash -n` prints the lines it cannot parse of a file outside the checkout too.
         if (syntaxOnly) {
+            const written = checkerWriteRefusal(`${cmd} -n`, outs);
+            if (written) return written;
             const outside = checkerOutsideRefusal(`${cmd} -n`, args, stdinFrom, inputs, state);
             if (outside) return outside;
         }

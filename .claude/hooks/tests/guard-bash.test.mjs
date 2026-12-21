@@ -2316,6 +2316,37 @@ allowed.push(
     '{ echo git diff HEAD; } >out.txt',
 );
 
+// A write redirection or a bats setting that makes a pre-approved checker or
+// test runner write a file of the agent's choosing (#325).
+blocked.push(
+    ['bats --version >.claude/hooks/guard-bash.mjs', 'before bats starts'],
+    ['bats tests/unit >notes.txt', 'before bats starts'],
+    ['bats tests/unit &>notes.txt', 'before bats starts'],
+    ['shellcheck --version >.claude/hooks/guard-bash.mjs', 'before shellcheck starts'],
+    ['shellcheck openaudible-autoupdate.sh >>notes.txt', 'before shellcheck starts'],
+    ['bash -n tests/e2e/run.sh >notes.txt', 'before bash -n starts'],
+    ['BATS_FORMATTER=/tmp/x bats tests/unit', 'BATS_FORMATTER'],
+    ['BATS_FORMATTER=./fmt bats tests/unit', 'BATS_FORMATTER'],
+    ['BATS_FORMATTER+=x bats tests/unit', 'BATS_FORMATTER'],
+    ['BATS_FORMATTER=/tmp/x; bats tests/unit', 'BATS_FORMATTER'],
+    ['export BATS_FORMATTER=/tmp/x; bats tests/unit', 'BATS_FORMATTER'],
+    ['declare -x BATS_FORMATTER=/tmp/x; bats tests/unit', 'BATS_FORMATTER'],
+    ['read BATS_FORMATTER; bats tests/unit', 'BATS_FORMATTER'],
+    ['printf -v BATS_FORMATTER %s /tmp/x; bats tests/unit', 'BATS_FORMATTER'],
+    ['BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs bats --report-formatter tap tests/unit', 'BATS_REPORT_FILENAME'],
+    ['BATS_REPORT_FILENAME=report.tap bats --report-formatter tap tests/unit', 'BATS_REPORT_FILENAME'],
+    ['export BATS_REPORT_FILENAME=report.tap; bats tests/unit', 'BATS_REPORT_FILENAME'],
+);
+allowed.push(
+    'bats --version 2>&1',
+    'bats tests/unit >/dev/null',
+    'shellcheck openaudible-autoupdate.sh 2>/dev/null',
+    'bash -n tests/e2e/run.sh 2>&1',
+    'BATS_FORMATTER=tap bats tests/unit',
+    'export BATS_FORMATTER=junit; bats tests/unit',
+    'BATS_REPORT_FILENAME_NOTE=x bats tests/unit',
+);
+
 for (const command of allowed) {
     test(`allows: ${command.replace(/\n/g, '\\n')}`, () => {
         const r = run(command);
