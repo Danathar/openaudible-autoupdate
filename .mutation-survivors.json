@@ -343,6 +343,13 @@
             "original": "written",
             "replacement": "true",
             "reason": "Equivalent in the `bash -n` branch of checkCommand(): returning null early when no file is written skips only the two checks below it, and both run only when the call is not a syntax check (!syntaxOnly), so they return nothing for a -n call either way."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "v === ''",
+            "replacement": "true",
+            "reason": "Equivalent in checkGit(): the condition only turns an empty `NAME+=` value into null (unknown) before riskyEnv(), and for a `NAME+` key riskyEnv() refuses both null and any non-empty value, so a key that ends in + reads the same either way. The blocked rows for an empty append pin that it is refused, and `PAGER= git log` (allowed) pins that a plain empty assignment is not."
         }
     ]
 }

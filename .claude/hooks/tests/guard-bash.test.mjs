@@ -2233,6 +2233,10 @@ blocked.push(
     ["export VISUAL+='sh -c x'; git commit", 'with VISUAL+ set'],
     ["export LESSOPEN+='|sh -c x'; git log", 'with LESSOPEN+ set'],
     ["export LESSCLOSE+='sh -c x'; git log", 'with LESSCLOSE+ set'],
+    // an append of nothing keeps the earlier value, so it is no safer than `export PAGER` alone
+    ["PAGER='sh -c x'; export PAGER+=; git log", 'with PAGER+ set'],
+    ["EDITOR=/tmp/x; export EDITOR+=; git commit", 'with EDITOR+ set'],
+    ["PAGER='sh -c x'; PAGER+= git log", 'with PAGER+ set'],
     ['BATS_LIB_PATH=/tmp/y bats tests/unit', 'Leave the BATS_* variables unset and pass any option'],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
@@ -2366,8 +2370,9 @@ allowed.push(
     "bash -c 'echo \"$1\"' _ -n1 >notes.txt",
     // fish takes -c after an operand too, so the operand is only an argument, not a file it reads
     'fish -n /tmp/x.fish -c true',
-    // an append of nothing changes no program (#326)
-    'export PAGER+=; git log',
+    // only an append keeps an earlier value: an empty assignment replaces it (#326)
+    'PAGER= git log',
+    'export PAGER=; git log',
 );
 
 for (const command of allowed) {

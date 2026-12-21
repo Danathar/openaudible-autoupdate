@@ -1066,7 +1066,11 @@ function checkGit(args, inlineEnv = {}, exported = {}) {
     const sub = args[i];
     const rest = args.slice(i + 1);
 
-    const env = { ...exported, ...inlineEnv };
+    // `NAME+=` appends nothing but keeps NAME's earlier value (`PAGER='sh -c x'; PAGER+= git log`
+    // runs `sh -c x`), and that value is not known here: riskyEnv() reads a value of null as unknown.
+    const env = Object.fromEntries(
+        Object.entries({ ...exported, ...inlineEnv }).map(([k, v]) => [k, k.endsWith('+') && v === '' ? null : v])
+    );
     const homeKey = Object.keys(inlineEnv).find((k) => CONFIG_HOME_ENV.test(k));
     if (homeKey !== undefined) return blockConfigHome(`${homeKey}=${inlineEnv[homeKey]} git`);
     if (sub === 'push') {
