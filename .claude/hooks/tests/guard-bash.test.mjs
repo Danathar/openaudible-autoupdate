@@ -2177,6 +2177,12 @@ test('shellcheck from a session directory outside the checkout reads only absolu
 // from a file that can hold secrets, and neither may one an exec opens for the
 // whole shell, also from an eval or a trap action.
 const WRITE = 'for writing';
+/** `f1() { f0; }; f2() { f1; }; ...` ending at `f0() { <last>; }`, for a call that nests `n` deep. */
+function chainOfCalls(n, last) {
+    const defs = [`f0() { ${last}; };`];
+    for (let k = 1; k <= n; k++) defs.push(`f${k}() { f${k - 1}; };`);
+    return defs.join(' ');
+}
 const GROUP = 'ends a group holding git';
 const READS = 'git reading its input from';
 const EXEC = 'opens that input for the shell itself';
@@ -2268,6 +2274,10 @@ blocked.push(
     ["eval 'shellcheck -' <.env", SECRET],
     ['{ bats -; } <.env', SECRET],
     ['{ shellcheck -; } <~/.ssh/id_ed25519', CARRIED],
+    // a chain of calls longer than the reader follows is refused, not skipped (#330)
+    [`${chainOfCalls(20, 'shellcheck -')} f20 <.env`, 'too far to check each command it runs'],
+    [`${chainOfCalls(20, 'shellcheck --version')}; { f20; } >.claude/hooks/guard-bash.mjs`, 'too far to check each command it runs'],
+    [`${chainOfCalls(3, 'shellcheck -')} f3 <.env`, SECRET],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
     ['timeout 5 git log -1 >out.txt', WRITE],
@@ -2411,6 +2421,9 @@ allowed.push(
     '{ shellcheck openaudible-autoupdate.sh; } </dev/null',
     '( echo hi ) >out.txt',
     'f() { echo hi; }; f >out.txt',
+    // a function that calls itself is read once, not (calls per body)^16 times (#330)
+    'f() { f; f; f; }; f >out.txt',
+    'f() { g; g; g; }; g() { f; f; f; echo hi; }; f >out.txt',
     'f() { shellcheck --version; }; f 2>&1',
     'eval echo hi >out.txt',
 );

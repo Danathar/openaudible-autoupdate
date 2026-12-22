@@ -2137,10 +2137,13 @@ function carriesRedirect(seg) {
  * checkSegment() applies to the plain form applies here, so a command that may
  * take the redirection on its own (`{ echo hi; } >out.txt`) still may. A call of
  * a function in `definitions` is read through its body, and an eval through its
- * text, up to EVAL_DEPTH_LIMIT levels; reading a body more than once can only
- * refuse more.
+ * text, up to EVAL_DEPTH_LIMIT levels, and a call nested deeper than that is
+ * refused, since its commands cannot be read. A function body is read once per
+ * redirection (`seen` holds the names already read): the same redirection on
+ * the same body gives the same answer, and a body that calls itself, or twice,
+ * would otherwise be read (calls per body)^EVAL_DEPTH_LIMIT times.
  */
-function carriedRedirectRefusal(inner, from, where, state, definitions, depth = 0) {
+function carriedRedirectRefusal(inner, from, where, state, definitions, depth = 0, seen = new Set()) {
     if (!carriesRedirect(from)) return null;
     for (const words of inner) {
         spend();
@@ -2148,12 +2151,21 @@ function carriedRedirectRefusal(inner, from, where, state, definitions, depth = 
         if (!rest.length) continue;
         let r = null;
         if (rest[0] === 'eval' || definitions.some((d) => d.name === rest[0])) {
-            if (depth >= EVAL_DEPTH_LIMIT) continue;
+            if (rest[0] !== 'eval') {
+                if (seen.has(rest[0])) continue;
+                seen.add(rest[0]);
+            }
+            if (depth >= EVAL_DEPTH_LIMIT) {
+                return block(
+                    `Blocked: a redirection written ${where} reaches every command inside it, but \`${rest[0]}\` is ` +
+                        `nested more than ${EVAL_DEPTH_LIMIT} calls or evals deep, too far to check each command it runs.`,
+                );
+            }
             const segs = rest[0] === 'eval'
                 ? tokenize(rest.slice(1).join(' '))
                 : definitions.filter((d) => d.name === rest[0])
                     .flatMap((d) => (d.text !== undefined ? tokenize(d.text) : d.segments));
-            r = carriedRedirectRefusal(segs, from, where, state, definitions, depth + 1);
+            r = carriedRedirectRefusal(segs, from, where, state, definitions, depth + 1, seen);
         } else {
             const copy = Object.assign(words.slice(), {
                 outs: from.outs ?? [],
