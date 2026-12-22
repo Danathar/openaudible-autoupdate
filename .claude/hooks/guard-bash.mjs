@@ -151,6 +151,11 @@
 //     before the checker starts), whatever the file. The reader counts a
 //     read-write open (`1<>FILE`, `2<>FILE`) as a write, so git is refused
 //     that too.
+//   - a redirection written after a group (`{ }`, `( )`, `if`, `for`,
+//     `while`, `case`), on a shell function call or on an eval, checked on
+//     each command inside as though written on it, so a pre-approved checker
+//     there is refused what its plain form is: `{ shellcheck --version; }
+//     >.claude/hooks/guard-bash.mjs`, `f() { shellcheck -; }; f <.env` (#329).
 //   - a BATS_* variable set for bats, on its own command or exported earlier
 //     (`BATS_FORMATTER=/tmp/x bats tests/unit` runs the program it names,
 //     `BATS_REPORT_FILENAME=FILE` writes the report there).
@@ -2053,7 +2058,7 @@ const COPROC_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * marks every open group, and a closer reads its segment's redirections
  * against the group it ends.
  */
-function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set()) {
+function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set(), recheck = undefined) {
     const stack = [];
     for (const seg of segments) {
         spend();
@@ -2081,7 +2086,7 @@ function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set(
                 continue;
             }
             if (GROUP_OPENERS.has(word)) {
-                stack.push({ kind: word, git: false });
+                stack.push({ kind: word, git: false, inner: [] });
                 // The words after `for`, `select` and `case` are a name, values or a subject, not a command.
                 if (word === 'for' || word === 'select' || word === 'case') i = seg.length;
                 continue;
@@ -2098,6 +2103,7 @@ function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set(
             break;
         }
         const rest = seg.slice(i);
+        if (rest.length) for (const group of stack) group.inner.push(rest);
         // A substitution anywhere in the segment runs inside the group too (`{ x=$(git log --stdin); } <.env`).
         const substitution = seg.some((w) => /\$\(|`|\/dev\/fd\/N/.test(w));
         if (stack.length && ((rest.length > 0 && runsGit(rest, functions)) || (substitution && substitutionsRunGit()))) {
@@ -2107,6 +2113,65 @@ function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set(
             const r = groupRunRefusal(seg, closer);
             if (r) return r;
         }
+        if (closed && recheck) {
+            const r = recheck(closed.inner, seg, `after the \`${closer}\` that ends a group`);
+            if (r) return r;
+        }
+    }
+    return null;
+}
+
+/** Whether a segment carries a redirection: an output, an input file, a here-string or a here-document. */
+function carriesRedirect(seg) {
+    return (seg.outs ?? []).length > 0 || seg.stdinFrom !== undefined || seg.hereString !== undefined ||
+        seg.heredocBody !== undefined;
+}
+
+/**
+ * The redirections of `from`, written after a group, on a function call or on
+ * an eval, checked on each command `inner` holds as though they were written on
+ * that command. bash applies them to every command inside, so a pre-approved
+ * checker there writes or reads the file as it would with the redirection on
+ * itself: `{ shellcheck --version; } >.claude/hooks/guard-bash.mjs` empties the
+ * hook, and `f() { shellcheck -; }; f <.env` prints lines of .env. Every rule
+ * checkSegment() applies to the plain form applies here, so a command that may
+ * take the redirection on its own (`{ echo hi; } >out.txt`) still may. A call of
+ * a function in `definitions` is read through its body, and an eval through its
+ * text, up to EVAL_DEPTH_LIMIT levels; reading a body more than once can only
+ * refuse more.
+ */
+function carriedRedirectRefusal(inner, from, where, state, definitions, depth = 0) {
+    if (!carriesRedirect(from)) return null;
+    for (const words of inner) {
+        spend();
+        const rest = commandWords(words);
+        if (!rest.length) continue;
+        let r = null;
+        if (rest[0] === 'eval' || definitions.some((d) => d.name === rest[0])) {
+            if (depth >= EVAL_DEPTH_LIMIT) continue;
+            const segs = rest[0] === 'eval'
+                ? tokenize(rest.slice(1).join(' '))
+                : definitions.filter((d) => d.name === rest[0])
+                    .flatMap((d) => (d.text !== undefined ? tokenize(d.text) : d.segments));
+            r = carriedRedirectRefusal(segs, from, where, state, definitions, depth + 1);
+        } else {
+            const copy = Object.assign(words.slice(), {
+                outs: from.outs ?? [],
+                stdinFrom: from.stdinFrom,
+                hereString: from.hereString,
+                heredocBody: from.heredocBody,
+                inputs: from.inputs ?? words.inputs,
+            });
+            r = checkSegment(copy, Object.create(state));
+            if (r) {
+                r = {
+                    ...r,
+                    reason: `Blocked: a redirection written ${where} reaches every command inside it, so each is ` +
+                        `checked as though the redirection were written on it. ${r.reason.replace(/^Blocked: /, '')}`,
+                };
+            }
+        }
+        if (r) return r;
     }
     return null;
 }
@@ -2117,7 +2182,7 @@ function keywordGroupRefusal(segments, substitutionsRunGit, functions = new Set(
  * closeParen(), and when the text inside holds git, the redirections written
  * after its `)` are read. Subshells inside are read the same way.
  */
-function subshellGroupRefusal(text, functions = new Set()) {
+function subshellGroupRefusal(text, functions = new Set(), recheck = undefined) {
     let found = null;
     walkExpanded(text, (t, i, inDouble) => {
         if (found) return t.length;
@@ -2131,16 +2196,15 @@ function subshellGroupRefusal(text, functions = new Set()) {
         if (inDouble || c !== '(') return undefined;
         const end = closeParen(t, i + 1);
         const body = t.slice(i + 1, Math.max(i + 1, end - 1));
-        if (holdsGit(body, functions)) {
-            const rest = t.slice(end);
-            const run = tokenize(`: ${rest}`)[0];
-            if (run) {
-                const inputs = numberedInputTargets(`: ${rest}`);
-                if (inputs !== null) run.inputs = inputs;
-                found = groupRunRefusal(run, ')');
-            }
+        const rest = t.slice(end);
+        const run = tokenize(`: ${rest}`)[0];
+        if (run) {
+            const inputs = numberedInputTargets(`: ${rest}`);
+            if (inputs !== null) run.inputs = inputs;
+            if (holdsGit(body, functions)) found = groupRunRefusal(run, ')');
+            if (!found && recheck) found = recheck(tokenize(body), run, 'after the `)` that ends a subshell');
         }
-        found ??= subshellGroupRefusal(body, functions);
+        found ??= subshellGroupRefusal(body, functions, recheck);
         return end;
     });
     return found;
@@ -3370,6 +3434,9 @@ export function checkCommand(command, state = {}) {
     // around this one (an eval's text sees the functions defined before it).
     const functions = gitFunctions(command, state.gitFunctions);
     if (functions.size) state.gitFunctions = functions;
+    // Every shell function defined here or in the text around this one, for carriedRedirectRefusal().
+    const definitions = [...(state.functionDefinitions ?? []), ...functionDefinitions(command)];
+    if (definitions.length) state.functionDefinitions = definitions;
     const attributed = attributeNamedEnvironment(command);
     if (attributed !== undefined) {
         return block(
@@ -3421,9 +3488,17 @@ export function checkCommand(command, state = {}) {
         const r = callRunRefusal(words, functions);
         if (r) return r;
     }
+    // The same redirections reach every other command the group, call or eval runs, the pre-approved checkers included.
+    const recheck = (inner, from, where) => carriedRedirectRefusal(inner, from, where, state, definitions);
+    for (const words of segments) {
+        const head = commandWords(words)[0];
+        if (head !== 'eval' && !definitions.some((d) => d.name === head)) continue;
+        const r = recheck([words], words, head === 'eval' ? 'on `eval`' : `on a call of the shell function \`${head}\``);
+        if (r) return r;
+    }
     let substitutionsRunGit;
     const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some((sub) => holdsGit(sub, functions)));
-    return keywordGroupRefusal(segments, runGit, functions) ?? subshellGroupRefusal(command, functions);
+    return keywordGroupRefusal(segments, runGit, functions, recheck) ?? subshellGroupRefusal(command, functions, recheck);
 }
 
 // ---------------------------------------------------------------------------
