@@ -161,6 +161,10 @@
 //   - a BATS_* variable set for bats, on its own command or exported earlier
 //     (`BATS_FORMATTER=/tmp/x bats tests/unit` runs the program it names,
 //     `BATS_REPORT_FILENAME=FILE` writes the report there).
+//   - `set -a` / `set -o allexport` (also inside an option cluster such as
+//     `set -ea`): every later plain assignment is exported like `export NAME=`
+//     is, so `set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff` is refused. The
+//     variables set while it was on stay exported after `set +a`.
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
@@ -2717,6 +2721,54 @@ function checkUnlistedProgram(w, inlineEnv, state) {
     return null;
 }
 
+// Whether `set ARGS` leaves the allexport option on, given whether it was on
+// before. `set -a`, `set -o allexport` and a cluster holding `a` (`set -ea`)
+// turn it on; `+a` and `+o allexport` turn it off. An `o` in a cluster takes the
+// next word as the option name. Options end at `--` or the first plain word.
+function allexportAfter(args, before) {
+    let on = before;
+    for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === '--' || !/^[-+]/.test(a)) break;
+        // A long option (`bash --norc`) holds no option letters.
+        if (a.startsWith('--')) continue;
+        const turnsOn = a[0] === '-';
+        const flags = a.slice(1);
+        if (flags.includes('a')) on = turnsOn;
+        if (flags.includes('o')) {
+            if (args[i + 1] === 'allexport') on = turnsOn;
+            i++;
+        }
+    }
+    return on;
+}
+
+// Whether `shopt ARGS` leaves allexport on. `shopt -o` works on the `set -o`
+// options: with -s it turns the options named on, with -u off (`shopt -os
+// allexport`, `shopt -o -s allexport`, `shopt -so allexport`). The last of -s and
+// -u wins; without either, shopt only reports.
+function shoptAllexportAfter(args, before) {
+    const flags = args.filter((a) => /^-[a-zA-Z]+$/.test(a)).join('').replace(/-/g, '');
+    if (!flags.includes('o')) return before;
+    const mode = [...flags].reverse().find((f) => f === 's' || f === 'u');
+    if (mode === undefined || !args.includes('allexport')) return before;
+    return mode === 's';
+}
+
+// While allexport is on, a plain assignment is exported as `export NAME=value`
+// is: record the ones this hook watches, the way the export branch of
+// checkSegment() does, so the git or bats that follows is checked against them.
+function exportAssigned(assignments, state) {
+    for (const [name, value] of Object.entries(assignments)) {
+        // A null value is an assignment whose value is not known (`read NAME`).
+        if (name === 'GH_REPO' && value !== null) state.exportedGhRepo = value;
+        if (name === 'PATH' && value !== null) state.exportedPath = value;
+        if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name)) {
+            (state.exportedEnv ??= {})[name] = value;
+        }
+    }
+}
+
 function checkSegment(words, state) {
     spend();
     const { pipedFrom, stdinFrom, hereString, heredocBody, inputs, outs } = words;
@@ -2747,6 +2799,8 @@ function checkSegment(words, state) {
             const what = `${w[0]} ${w[1]}`;
             const r = noteAssigned(w[1], what, state) ?? noteIntegerValue(w[1], w.slice(2), what, state);
             if (r) return r;
+            // Under `set -a` the loop variable is exported with each value it takes.
+            if (state.allexport === true) exportAssigned({ [w[1]]: null }, state);
         }
         if (!w.length) {
             // Only assignments: they set shell variables, and an exported one keeps its export.
@@ -2758,6 +2812,8 @@ function checkSegment(words, state) {
             if (optsRefusal) return optsRefusal;
             // PATH is exported already, so `PATH=planted:$PATH; git log` reaches the git after it.
             if (Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) state.pathChanged = true;
+            // After `set -a` the statement exports what it assigns.
+            if (state.allexport === true) exportAssigned(inlineEnv, state);
             for (const [k, value] of Object.entries(inlineEnv)) {
                 const r = noteIntegerValue(k, [value], `${k}=${value}`, state);
                 if (r) return r;
@@ -2991,9 +3047,15 @@ function checkSegment(words, state) {
             }
         }
     }
+    // `set -a` (or `set -o allexport`) exports every later assignment, `set +a` stops
+    // doing so; what was assigned while it was on stays exported.
+    if (cmd === 'set') state.allexport = allexportAfter(args, state.allexport === true);
+    if (cmd === 'shopt') state.allexport = shoptAllexportAfter(args, state.allexport === true);
     // `read HOME`, `printf -v HOME`, `mapfile PATH`, `let HOME=...`: the same
     // assignment as the statement, made by a builtin.
     const assigned = assignedNames(cmd, args);
+    // Under `set -a` a name the builtin assigns is exported, with a value not known here.
+    if (state.allexport === true) exportAssigned(Object.fromEntries(assigned.map((name) => [name, null])), state);
     for (const name of assigned) {
         spend();
         const r = noteAssigned(name, `${cmd} ${name}`, state);
@@ -3202,7 +3264,8 @@ function checkSegment(words, state) {
             if (/^\$\([\s\S]*\)$|^`[\s\S]*`$/.test(script.trim()) && extractSubstitutions(script).some(readsUpdater)) {
                 return checkUpdaterRun(envPath, state, `\`${cmd} -c\` reading ${SCRIPT}.sh`);
             }
-            const r = checkCommand(script, nested());
+            // `bash -a -c`, `bash -o allexport -c`: the script runs with allexport on.
+            const r = checkCommand(script, nested(cmd === 'fish' ? {} : { allexport: allexportAfter(args, state.allexport === true) }));
             if (r) return r;
         }
         // A -c after the first operand is only a positional parameter: the operand
@@ -3274,7 +3337,7 @@ function checkSegment(words, state) {
         const startExportedPath = inner.exportedPath;
         const r = checkCommand(args.join(' '), inner);
         if (r) return r;
-        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv']) {
+        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport']) {
             if (Object.hasOwn(inner, key)) state[key] = inner[key];
         }
         if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
