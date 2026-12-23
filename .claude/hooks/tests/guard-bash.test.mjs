@@ -928,6 +928,18 @@ const blocked = [
     ['env GIT_EXTERNAL_DIFF=./x.sh git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
     ['export GIT_EXTERNAL_DIFF=./x.sh; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
     ['GIT_EXTERNAL_DIFF=./x.sh; export GIT_EXTERNAL_DIFF; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    // set -a / set -o allexport export every later plain assignment, and what was set while it was on stays exported
+    ['set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -ea; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -e -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -a; GIT_EXTERNAL_DIFF=/tmp/evil; set +a; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -a && GIT_EXTERNAL_DIFF=/tmp/evil && git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['{ set -a; }; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ["bash -c 'set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'", 'GIT_EXTERNAL_DIFF'],
+    ['declare -x GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['typeset -x GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -a; PAGER="sh -c x"; git log', 'PAGER'],
     ['GIT_PAGER=./x.sh git log', 'GIT_PAGER'],
     ['GIT_TRACE=openaudible-autoupdate.sh git status', 'GIT_TRACE'],
     ['GIT_DIR=/tmp/other/.git git log', 'GIT_DIR'],
@@ -2229,6 +2241,7 @@ blocked.push(
     ['env BATS_FORMATTER=/tmp/x bats tests/unit', 'BATS_FORMATTER'],
     ['BATS_REPORT_FILENAME=.claude/hooks/guard-bash.mjs bats --report-formatter tap tests/unit', 'BATS_REPORT_FILENAME'],
     ['BATS_LIB_PATH=/tmp/x bats tests/unit', 'BATS_LIB_PATH'],
+    ['set -a; BATS_FORMATTER=/tmp/x; bats tests/unit', 'BATS_FORMATTER'],
     // nodejs, fish and a -n inside a cluster take the same write refusal, and
     // each part of the reasons is pinned, so a reason cut short shows (#326)
     ['nodejs --test .claude/hooks/tests/ >notes.txt', 'on `nodejs --test`'],
@@ -2420,6 +2433,11 @@ allowed.push(
     // a definition inside quotes is data
     "echo 'f() { git diff HEAD; }'; f >out.txt",
     'git commit -m "fix: log() under set -e"',
+    // set without -a exports nothing, and +a only turns allexport off
+    'set -e; git log -1',
+    'set -euo pipefail; git log -1',
+    'set +a; git log -1',
+    'set -a; X=1; git log -1',
     'eval git diff HEAD 2>&1',
     'eval git log -1 >/dev/null',
     'eval echo hi >out.txt; git diff HEAD',

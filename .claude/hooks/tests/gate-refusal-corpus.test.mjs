@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const CORPUS_PATH = `${ROOT}tests/fixtures/gate-refusal-corpus.json`;
-const CORPUS_SHA256 = 'bbf466d68b0ec302d57eb49d093e793c1471d5ccc282a16378f3cd3acfe77b07';
+const CORPUS_SHA256 = 'e8f8c33de6f83cdc4af181a8ff2c38274bc6ab3ff0c82c564351ac6a3c7de11f';
 const settings = JSON.parse(readFileSync(`${ROOT}.claude/settings.json`, 'utf8'));
 const raw = readFileSync(CORPUS_PATH);
 const corpus = JSON.parse(raw.toString('utf8'));
@@ -53,6 +53,8 @@ const corpus = JSON.parse(raw.toString('utf8'));
 // A redirection on a call of a shell function whose body runs git (also one
 // an eval defines), or on an eval whose text runs git, is held to the rules
 // for one written on git, so no function-call-* or eval-* row is a gap.
+// `set -a` and `set -o allexport` export every later assignment, so no
+// allexport-* row is a gap, and declare -x and typeset -x export as export does.
 const KNOWN_GAPS = new Set([
     'brace-expansion',
     'brace-expansion-flag',
