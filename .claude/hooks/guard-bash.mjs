@@ -115,7 +115,9 @@
 //   - shellcheck, bats and `bash -n` (`sh -n`, ...) reading any file outside
 //     the checkout, symlinks resolved (bats runs the files it is given, so
 //     `bats /tmp/x.bats` would run code from outside with no prompt, #319;
-//     its -f/-j/-o values are text, not files, and are not read): an operand,
+//     its -f/-j values are text, not files, and are not read; the folder of
+//     -o/--output/--gather-test-outputs-in is not text, bats writes report
+//     files into it, so it must stay inside the checkout, #333): an operand,
 //     an option's value or a `<` target that is absolute, climbs out with
 //     `..`, starts with `~` or a `$VAR` folder other than
 //     `$CLAUDE_PROJECT_DIR`, or is relative after a `cd` out of the checkout
@@ -2257,9 +2259,11 @@ function trapAction(args) {
 }
 
 // bats options whose next word is a pattern, a number or a name, not a file.
+// -o/--output and --gather-test-outputs-in are not here: bats writes report
+// files into the folder they name, so it must stay inside the checkout (#333).
 const BATS_TEXT_OPTIONS = new Set([
     '-f', '--filter', '--negative-filter', '--filter-status', '--filter-tags', '-j', '--jobs',
-    '--line-reference-format', '--code-quote-style', '-o', '--output', '--gather-test-outputs-in',
+    '--line-reference-format', '--code-quote-style',
 ]);
 
 /** The indexes of the bats arguments that are option values given as text (`-f 'install.*'`). */

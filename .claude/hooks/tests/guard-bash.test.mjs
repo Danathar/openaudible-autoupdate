@@ -1950,7 +1950,8 @@ allowed.push(
     'bats tests/unit/*.bats tests/unit/doc-line-refs.bats',
     "bats -f 'install.*' --filter-tags 'slow*' tests/unit",
     'bats --filter=install.* tests/unit',
-    'bats -o /tmp/bats-out -j 2 tests/unit',
+    'bats -j 2 -f install tests/unit',
+    'bats -o tests/unit-reports --report-formatter junit tests/unit',
     'bash -n tests/e2e/run.sh',
     'sh -n tests/e2e/in-container.sh',
     // names that only look like secret files
@@ -2068,14 +2069,19 @@ blocked.push(
         .map((args) => [`bats ${args}`, OUTSIDE_READ]),
     ['timeout 60 bats /tmp/x.bats', OUTSIDE_READ],
     ['cd /tmp && bats x.bats', OUTSIDE_READ],
+    // -o, --output and --gather-test-outputs-in make bats write report files into the folder named (#333)
+    ['bats -o /tmp/out tests/unit', OUTSIDE_READ],
+    ['bats --report-formatter junit -o ../ tests/unit', OUTSIDE_READ],
+    ['bats --output /home/u/.config/systemd/user tests/unit', OUTSIDE_READ],
+    ['bats --gather-test-outputs-in /tmp/g tests/unit', OUTSIDE_READ],
     ['bats ../x.bats', 'Blocked: `bats` reading `../x.bats`, a file that may sit outside this checkout'],
 );
 allowed.push(
-    // the values of -f, -j and -o are a pattern, a number and a report folder, not test files
+    // the values of -f and -j are a pattern and a number, not test files
     "bats -f '../x' tests/unit",
     'bats --filter=/tmp tests/unit',
     'bats -j 4 tests/unit',
-    'bats --formatter junit -o /tmp/reports tests/unit',
+    'bats --formatter junit -o $CLAUDE_PROJECT_DIR/tests/reports tests/unit',
     `cd /tmp && bats ${PROJECT}/tests/unit`,
 );
 
