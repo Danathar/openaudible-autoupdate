@@ -126,8 +126,9 @@ Rules that never bend, whatever the task says:
     A list of secret file names is never complete (`~/.pypirc` holds an upload
     token and is on none of them), and `bats` runs each file it is given, so
     every operand, option value and `<` target of these three checkers must
-    stay inside the checkout (the `bats` values of `-f`, `-j` and `-o` are a
-    pattern, a number and a report folder, not files), symlinks resolved: an
+    stay inside the checkout (the `bats` values of `-f` and `-j` are a
+    pattern and a number, not files; the folder of `-o`, `--output` and
+    `--gather-test-outputs-in` is written to, so it must stay inside too), symlinks resolved: an
     absolute path, a `..` step out, a leading `~` or a `$VAR` folder other
     than `$CLAUDE_PROJECT_DIR`, a wildcard in a folder part, or a relative name
     after a `cd` out of the checkout is refused (`shellcheck /tmp/x`,
