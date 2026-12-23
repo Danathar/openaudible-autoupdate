@@ -2177,9 +2177,16 @@ test('shellcheck from a session directory outside the checkout reads only absolu
 // from a file that can hold secrets, and neither may one an exec opens for the
 // whole shell, also from an eval or a trap action.
 const WRITE = 'for writing';
+/** `f1() { f0; }; f2() { f1; }; ...` ending at `f0() { <last>; }`, for a call that nests `n` deep. */
+function chainOfCalls(n, last) {
+    const defs = [`f0() { ${last}; };`];
+    for (let k = 1; k <= n; k++) defs.push(`f${k}() { f${k - 1}; };`);
+    return defs.join(' ');
+}
 const GROUP = 'ends a group holding git';
 const READS = 'git reading its input from';
 const EXEC = 'opens that input for the shell itself';
+const CARRIED = 'reaches every command inside it, so each is checked as though the redirection were written on it';
 blocked.push(
     ['git diff HEAD >out.txt', WRITE],
     ['git log -1 >>notes.txt', WRITE],
@@ -2238,6 +2245,39 @@ blocked.push(
     ["EDITOR=/tmp/x; export EDITOR+=; git commit", 'with EDITOR+ set'],
     ["PAGER='sh -c x'; PAGER+= git log", 'with PAGER+ set'],
     ['BATS_LIB_PATH=/tmp/y bats tests/unit', 'Leave the BATS_* variables unset and pass any option'],
+    // a redirection after a group, or on a function call or an eval, reaches every command
+    // inside, so a pre-approved checker there is held to the rules of its plain form (#329)
+    ['{ shellcheck --version; } >.claude/hooks/guard-bash.mjs', CARRIED],
+    ['{ shellcheck --version; } >notes.txt', WRITE],
+    ['( shellcheck --version ) >.claude/hooks/guard-bash.mjs', 'after the `)` that ends a subshell'],
+    ['if true; then shellcheck --version; fi >notes.txt', 'after the `fi` that ends a group'],
+    ['for i in 1; do shellcheck --version; done >notes.txt', 'after the `done` that ends a group'],
+    ['while true; do shellcheck --version; done >notes.txt', WRITE],
+    ['case x in x) shellcheck --version;; esac >notes.txt', 'after the `esac` that ends a group'],
+    ['{ { shellcheck --version; }; } >notes.txt', WRITE],
+    ['{ timeout 5 shellcheck --version; } >notes.txt', WRITE],
+    ['{ bash -n openaudible-autoupdate.sh; } >notes.txt', 'on `bash -n`'],
+    ['{ bats --version; } >.claude/hooks/guard-bash.mjs', 'on `bats`'],
+    ['{ bats tests/unit; } 1<>notes.txt', WRITE],
+    ['{ node --test .claude/hooks/tests/; } >notes.txt', 'on `node --test`'],
+    ['f() { shellcheck --version; }; f >.claude/hooks/guard-bash.mjs', 'on a call of the shell function `f`'],
+    ['f() ( shellcheck --version ); f >notes.txt', WRITE],
+    ['f() { g; }; g() { shellcheck --version; }; f >notes.txt', WRITE],
+    ["eval 'f() { shellcheck --version; }'; f >notes.txt", WRITE],
+    ['eval shellcheck --version >.claude/hooks/guard-bash.mjs', 'on `eval`'],
+    ['f() { shellcheck --version; }; x=$(f >notes.txt)', WRITE],
+    ['x=$( { shellcheck --version; } >notes.txt )', WRITE],
+    ['{ shellcheck -; } <.env', SECRET],
+    ['( shellcheck - ) <.env', SECRET],
+    ['f() { shellcheck -; }; f <.env', SECRET],
+    ['f() { g; }; g() { shellcheck -; }; f <.env', SECRET],
+    ["eval 'shellcheck -' <.env", SECRET],
+    ['{ bats -; } <.env', SECRET],
+    ['{ shellcheck -; } <~/.ssh/id_ed25519', CARRIED],
+    // a chain of calls longer than the reader follows is refused, not skipped (#330)
+    [`${chainOfCalls(20, 'shellcheck -')} f20 <.env`, 'too far to check each command it runs'],
+    [`${chainOfCalls(20, 'shellcheck --version')}; { f20; } >.claude/hooks/guard-bash.mjs`, 'too far to check each command it runs'],
+    [`${chainOfCalls(3, 'shellcheck -')} f3 <.env`, SECRET],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
     ['timeout 5 git log -1 >out.txt', WRITE],
@@ -2373,6 +2413,19 @@ allowed.push(
     // only an append keeps an earlier value: an empty assignment replaces it (#326)
     'PAGER= git log',
     'export PAGER=; git log',
+    // a group, call or eval carries its redirection only to the rules of each plain command:
+    // a descriptor copy, /dev/null and a command that may write a file anyway pass (#329)
+    '{ shellcheck --version; } 2>&1',
+    '{ shellcheck --version; } >/dev/null',
+    '{ shellcheck openaudible-autoupdate.sh; bats tests/unit; } 2>&1',
+    '{ shellcheck openaudible-autoupdate.sh; } </dev/null',
+    '( echo hi ) >out.txt',
+    'f() { echo hi; }; f >out.txt',
+    // a function that calls itself is read once, not (calls per body)^16 times (#330)
+    'f() { f; f; f; }; f >out.txt',
+    'f() { g; g; g; }; g() { f; f; f; echo hi; }; f >out.txt',
+    'f() { shellcheck --version; }; f 2>&1',
+    'eval echo hi >out.txt',
 );
 
 for (const command of allowed) {
