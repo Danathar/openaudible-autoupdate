@@ -350,6 +350,34 @@
             "original": "v === ''",
             "replacement": "true",
             "reason": "Equivalent in checkGit(): the condition only turns an empty `NAME+=` value into null (unknown) before riskyEnv(), and for a `NAME+` key riskyEnv() refuses both null and any non-empty value, so a key that ends in + reads the same either way. The blocked rows for an empty append pin that it is refused, and `PAGER= git log` (allowed) pins that a plain empty assignment is not."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "inputs !== null",
+            "replacement": "true",
+            "reason": "Equivalent at both sites (subshellGroupRefusal() and checkCommand()): numberedInputTargets() gives null when a line holds no numbered input, and every reader of a segment's inputs reads them as `inputs ?? []` (or falls back with ??), so null reads the same as no inputs set. The false and === null mutants are killed by the blocked rows that carry `<.env 4</dev/null` into a subshell."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "definitions.length",
+            "replacement": "true",
+            "reason": "Equivalent in checkCommand(): with no definitions it stores an empty list in state.functionDefinitions, which every reader spreads or searches the same as a missing one (`?? []`)."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "head !== 'eval' && !definitions.some((d) => d.name === head)",
+            "replacement": "false",
+            "reason": "Harmless over-refusal in checkCommand(): it also hands a segment that is neither an eval nor a function call to carriedRedirectRefusal(), which checks it with checkSegment() on its own redirections, the check the segment already passed a few lines earlier. It can only add a refusal, never drop one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "d.name === head",
+            "replacement": "true",
+            "reason": "Harmless over-refusal in checkCommand(): once any function is defined, every segment is handed to carriedRedirectRefusal(), which checks a plain command with checkSegment() on its own redirections, the check it already passed. It can only add a refusal, never drop one."
         }
     ]
 }
