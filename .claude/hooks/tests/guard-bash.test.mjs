@@ -2278,6 +2278,25 @@ blocked.push(
     [`${chainOfCalls(20, 'shellcheck -')} f20 <.env`, 'too far to check each command it runs'],
     [`${chainOfCalls(20, 'shellcheck --version')}; { f20; } >.claude/hooks/guard-bash.mjs`, 'too far to check each command it runs'],
     [`${chainOfCalls(3, 'shellcheck -')} f3 <.env`, SECRET],
+    // the depth limit sits exactly at EVAL_DEPTH_LIMIT: 16 calls deep is still read,
+    // one more is refused, and the refusal names the call it stopped at (#330)
+    [`${chainOfCalls(15, 'shellcheck -')} f15 <.env`, SECRET],
+    [`${chainOfCalls(16, 'shellcheck -')} f16 <.env`,
+        'a redirection written on a call of the shell function `f16` reaches every command inside it, but `f0` is nested more than 16 calls or evals deep'],
+    // a here-string or here-document after a group is carried in too, and the reason keeps
+    // the inner command's refusal right after its own lead-in (#330)
+    ['{ shellcheck -; } <<<"$(cat .env)"', `${CARRIED}. \`shellcheck\` reading \`.env\``],
+    ['{ shellcheck -; } <<EOF\n$(cat .env)\nEOF', `${CARRIED}. \`shellcheck\` reading \`.env\``],
+    // each eval in a group is read, not only the first one (only a function body is read once)
+    ['{ eval echo hi; eval shellcheck --version; } >notes.txt', '`>notes.txt` on `shellcheck`'],
+    // the reader keeps only the last `<` of a segment, so a carried input before another one
+    // is found only through the numbered inputs: on a call of a function an eval defined, on
+    // an eval, and after a subshell; each reason names where the redirection was written (#330)
+    ["eval 'f() { shellcheck -; }'; f <.env 4</dev/null", 'a redirection written on a call of the shell function `f` reaches every command inside it'],
+    ["eval 'shellcheck -' <.env 4</dev/null", 'a redirection written on `eval` reaches every command inside it'],
+    ["( eval 'shellcheck -' ) <.env 4</dev/null", 'a redirection written after the `)` that ends a subshell reaches every command inside it'],
+    // a git subshell's refusal names the `)` it was written after
+    ['( git diff ) >out.txt', '`>out.txt` is written after the `)` that ends a group holding git'],
     ['>out.txt git diff HEAD', WRITE],
     ['coproc git diff HEAD >out.txt', WRITE],
     ['timeout 5 git log -1 >out.txt', WRITE],
@@ -2706,6 +2725,15 @@ test('a word of many wildcards cannot stall the hook into a timeout, so a comman
     });
     assert.equal(r.signal, null, 'hook timed out: glob matching still backtracks');
     assert.equal(r.status, 2, r.stderr);
+});
+
+test('every command a carried redirection reaches is checked against the time budget (#330)', () => {
+    // 500 bodies of only an assignment: each is read once for the redirection, and costs
+    // nothing more than the budget check, since it has no command to check.
+    const body = `f() { ${'x=1; '.repeat(500)}}; `;
+    const carried = clockReads(`${body}f >out.txt`);
+    const plain = clockReads(`${body}f`);
+    assert.ok(carried - plain >= 500, `${carried} clock reads with the redirection, ${plain} without`);
 });
 
 test('an internal error fails closed (exit 2), not open', () => {
