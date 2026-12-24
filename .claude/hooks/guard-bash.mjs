@@ -165,6 +165,9 @@
 //     `set -ea`): every later plain assignment is exported like `export NAME=`
 //     is, so `set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff` is refused. The
 //     variables set while it was on stay exported after `set +a`.
+//   - a gh write that relies on an exported GH_REPO after a later assignment
+//     gave it another repository or a value this hook cannot read
+//     (`export GH_REPO=...; read GH_REPO`), or after `unset GH_REPO`.
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
@@ -582,15 +585,31 @@ function blockGitPath(what) {
     );
 }
 
+// Stands for a GH_REPO value this hook cannot read; it names no repository, so gh writes are refused.
+const UNREADABLE_REPO = 'a value this hook cannot read';
+
+// An exported variable stays exported when it is assigned again, so
+// `export GH_REPO=this/repo; GH_REPO=other/repo; gh issue create` writes to
+// other/repo. Once GH_REPO is exported, each later assignment to it is noted
+// here, whichever command makes it. One naming this repository is not: it may
+// sit in a subshell or a branch that never runs, so only an export (or `set -a`)
+// makes gh trusted again. A name `GH_REPO+` is a `GH_REPO+=value` assignment.
+function noteGhRepo(name, value, state) {
+    if (!/^GH_REPO\+?$/.test(name) || state.exportedGhRepo === undefined) return;
+    const held = name.endsWith('+') ? UNREADABLE_REPO : value;
+    if (!isTarget(held)) state.exportedGhRepo = held;
+}
+
 // What a builtin assigns to when it is not a plain `NAME=value` statement:
 // the name's effect is that of the statement. Returns a refusal for HOME,
-// XDG_CONFIG_HOME, GIT_CONFIG_* and SHELLCHECK_OPTS, notes a PATH change on `state` (refused when
-// git runs), and is null for any other name.
+// XDG_CONFIG_HOME, GIT_CONFIG_* and SHELLCHECK_OPTS, notes a PATH change (refused when
+// git runs) and a GH_REPO change on `state`, and is null for any other name.
 function noteAssigned(name, what, state) {
     const base = name.replace(/\[.*$/, '').replace(/\+$/, '');
     if (CONFIG_HOME_ENV.test(base)) return blockConfigHome(what);
     if (base.includes('GIT_CONFIG')) return blockSettingsEnvOverwrite(what);
     if (PATH_ENV.test(base)) state.pathChanged = true;
+    noteGhRepo(base, UNREADABLE_REPO, state);
     // `read SHELLCHECK_OPTS`, `printf -v SHELLCHECK_OPTS`: a value this hook cannot read; see shellcheckOptsRefusal().
     if (base === 'SHELLCHECK_OPTS') {
         return block(
@@ -2760,7 +2779,8 @@ function shoptAllexportAfter(args, before) {
 // checkSegment() does, so the git or bats that follows is checked against them.
 function exportAssigned(assignments, state) {
     for (const [name, value] of Object.entries(assignments)) {
-        // A null value is an assignment whose value is not known (`read NAME`).
+        // A null value is an assignment whose value is not known (`read NAME`);
+        // noteAssigned() records that one for a GH_REPO already exported.
         if (name === 'GH_REPO' && value !== null) state.exportedGhRepo = value;
         if (name === 'PATH' && value !== null) state.exportedPath = value;
         if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name)) {
@@ -2815,6 +2835,7 @@ function checkSegment(words, state) {
             // After `set -a` the statement exports what it assigns.
             if (state.allexport === true) exportAssigned(inlineEnv, state);
             for (const [k, value] of Object.entries(inlineEnv)) {
+                noteGhRepo(k, value, state);
                 const r = noteIntegerValue(k, [value], `${k}=${value}`, state);
                 if (r) return r;
             }
@@ -3037,7 +3058,10 @@ function checkSegment(words, state) {
                 const r = shellcheckOptsRefusal(a.slice(eq + 1), state);
                 if (r) return r;
             }
+            // `export -n GH_REPO` leaves gh without it, as `unset GH_REPO` does.
+            if (unexports && name === 'GH_REPO') state.exportedGhRepo = undefined;
             if (eq !== -1) {
+                noteGhRepo(name, a.slice(eq + 1), state);
                 const r = noteIntegerValue(name, [a.slice(eq + 1)], `${cmd} ${a}`, state);
                 if (r) return r;
             }
@@ -3075,6 +3099,7 @@ function checkSegment(words, state) {
     if (cmd === 'unset') {
         const name = args.find(removesSettingsEnv);
         if (name !== undefined) return blockSettingsEnvRemoval(`unset ${name}`);
+        if (args.includes('GH_REPO')) state.exportedGhRepo = undefined;
     }
     if (cmd === 'export' || ((cmd === 'declare' || cmd === 'typeset') && args.some((a) => /^-[a-zA-Z]*x/.test(a)))) {
         for (const a of args) {
