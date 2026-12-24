@@ -2517,6 +2517,8 @@ allowed.push(
     'export GH_REPO=Danathar/openaudible-autoupdate; unset X; export -n Y; gh issue comment 4 --body ok',
     'export GH_REPO=Danathar/openaudible-autoupdate; MY_GH_REPO=someone/other; GH_REPO_OLD=someone/other; gh issue comment 4 --body ok',
     'export GH_REPO=Danathar/openaudible-autoupdate; GH_REPO=Danathar/openaudible-autoupdate; gh issue comment 4 --body ok',
+    // declare records the text after `=` alone, so this repository is still recognised
+    'export GH_REPO=Danathar/openaudible-autoupdate; declare GH_REPO=Danathar/openaudible-autoupdate; gh issue comment 4 --body ok',
     'export GH_REPO=Danathar/openaudible-autoupdate; export GH_REPO; gh issue comment 4 --body ok',
     "export GH_REPO=Danathar/openaudible-autoupdate; bash -c 'GH_REPO=someone/other'; gh issue comment 4 --body ok",
     'export GH_REPO=Danathar/openaudible-autoupdate; GH_REPO=someone/other; export GH_REPO=Danathar/openaudible-autoupdate; gh issue comment 4 --body ok',
