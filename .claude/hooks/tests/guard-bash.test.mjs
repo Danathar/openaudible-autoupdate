@@ -951,6 +951,16 @@ const blocked = [
     ['set -a; printf -v GIT_EXTERNAL_DIFF /tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
     ['set -a; for GIT_EXTERNAL_DIFF in /tmp/evil; do :; done; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
     ['set -a; read BATS_FORMATTER <<< /tmp/x; bats tests/unit', 'BATS_FORMATTER'],
+    // allexport stays on through a later set or shopt that does not name it, and through an eval;
+    // a long shell option before -a does not hide it (#336)
+    ['set -a; set +e; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -a; shopt -ou errexit; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ['set -a; shopt -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD', 'GIT_EXTERNAL_DIFF'],
+    ["eval 'set -a'; GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD", 'GIT_EXTERNAL_DIFF'],
+    ["bash --norc -a -c 'GIT_EXTERNAL_DIFF=/tmp/evil; git diff HEAD~1 HEAD'", 'GIT_EXTERNAL_DIFF'],
+    ['set -a; PAGER+=./x.sh; git log -1', 'PAGER'],
+    ['set -a; GH_REPO=someone/other; gh issue create --title t', 'someone/other'],
+    ['set -a; GH_REPO=someone/other; read GH_REPO <<< x; gh issue create --title t', 'someone/other'],
     ['GIT_PAGER=./x.sh git log', 'GIT_PAGER'],
     ['GIT_TRACE=openaudible-autoupdate.sh git status', 'GIT_TRACE'],
     ['GIT_DIR=/tmp/other/.git git log', 'GIT_DIR'],
@@ -2104,6 +2114,9 @@ allowed.push(
     "bats -f '../x' tests/unit",
     'bats --filter=/tmp tests/unit',
     'bats -j 4 tests/unit',
+    // a reference format and a quote style are text too, so a value shaped like a path is not refused (#334)
+    'bats --line-reference-format /tmp/x tests/unit',
+    'bats --code-quote-style /tmp/x tests/unit',
     'bats --formatter junit -o $CLAUDE_PROJECT_DIR/tests/reports tests/unit',
     `cd /tmp && bats ${PROJECT}/tests/unit`,
 );
@@ -2455,6 +2468,21 @@ allowed.push(
     "bash --norc -c 'git log -1'",
     "bash -c 'X=1; git log -1'",
     'set -a; read X <<< 1; git log -1',
+    // an operand, another option or another command turns nothing on, and +a or -u turns it off (#336)
+    'set -- -a; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'set x-y -a; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'set -o pipefail; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'set -a; set +a; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'set -a; shopt -u -o allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'shopt -s allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    'echo -os allexport; GIT_EXTERNAL_DIFF=/tmp/evil; git log -1',
+    // without allexport, a loop, a read and a `bash -c` script export nothing
+    'for GIT_PAGER in x; do :; done; git log -1',
+    'read GIT_PAGER <<< x; git log -1',
+    "bash -c 'GIT_EXTERNAL_DIFF=/tmp/evil; git log -1'",
+    // GH_REPO and a stubs PATH set under set -a count as exported, and a later assignment of another name keeps them
+    'set -a; GH_REPO=Danathar/openaudible-autoupdate; X=1; gh issue comment 4 --body ok',
+    `set -a; PATH=${PROJECT}/tests/stubs:$PATH; X=1; ./openaudible-autoupdate.sh`,
     'eval git diff HEAD 2>&1',
     'eval git log -1 >/dev/null',
     'eval echo hi >out.txt; git diff HEAD',

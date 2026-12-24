@@ -378,6 +378,13 @@
             "original": "d.name === head",
             "replacement": "true",
             "reason": "Harmless over-refusal in checkCommand(): once any function is defined, every segment is handed to carriedRedirectRefusal(), which checks a plain command with checkSegment() on its own redirections, the check it already passed. It can only add a refusal, never drop one."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "MethodExpression",
+            "original": "a.slice(1)",
+            "replacement": "a",
+            "reason": "Equivalent in allexportAfter(): the slice only drops the leading - or + of an option word, and the word is then searched for the letters a and o, which neither sign can match."
         }
     ]
 }
