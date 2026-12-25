@@ -191,3 +191,34 @@ test('a rule that turns automerge off, placed last, clears the label', () => {
         config.packageRules = saved;
     }
 });
+
+test('every hand-typed shellcheck pin in the workflows is matched, with its checksum', () => {
+    const manager = (config.customManagers ?? []).find(
+        (m) => m.depNameTemplate === 'koalaman/shellcheck',
+    );
+    assert.ok(manager, 'a custom manager must track koalaman/shellcheck');
+    assert.equal(manager.datasourceTemplate, 'github-release-attachments');
+    const files = manager.managerFilePatterns.map(
+        (p) => new RegExp(p.slice(1, -1)),
+    );
+    const dir = path.join(repoRoot, '.github', 'workflows');
+    let pins = 0;
+    for (const name of fs.readdirSync(dir)) {
+        const text = fs.readFileSync(path.join(dir, name), 'utf8');
+        const found = text.match(/SHELLCHECK_VERSION:/g)?.length ?? 0;
+        if (!found) continue;
+        assert.ok(
+            files.some((f) => f.test(`.github/workflows/${name}`)),
+            `${name} is outside managerFilePatterns`,
+        );
+        const matched = manager.matchStrings.flatMap((s) => [
+            ...text.matchAll(new RegExp(s, 'g')),
+        ]);
+        assert.equal(matched.length, found, `unmatched pin in ${name}`);
+        for (const m of matched) {
+            assert.ok(m.groups.currentValue && m.groups.currentDigest);
+        }
+        pins += found;
+    }
+    assert.ok(pins > 0, 'expected at least one pin');
+});
