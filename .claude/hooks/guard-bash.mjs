@@ -161,6 +161,11 @@
 //   - a BATS_* variable set for bats, on its own command or exported earlier
 //     (`BATS_FORMATTER=/tmp/x bats tests/unit` runs the program it names,
 //     `BATS_REPORT_FILENAME=FILE` writes the report there).
+//   - git, shellcheck, bats, `bash -n` or `node --test` with LD_*, BASH_ENV,
+//     SHELLOPTS, PS4 or BASH_FUNC_* set inline, through env, exported or
+//     assigned earlier in the command: each makes the command run other code.
+//   - shellcheck, `bash -n` or `node --test` after PATH was changed, and bats
+//     too unless the first PATH entry is a stubs directory (see below).
 //   - `set -a` / `set -o allexport` (also inside an option cluster such as
 //     `set -ea`): every later plain assignment is exported like `export NAME=`
 //     is, so `set -a; GIT_EXTERNAL_DIFF=/tmp/evil; git diff` is refused. The
@@ -585,6 +590,30 @@ function blockGitPath(what) {
     );
 }
 
+// Variables that make a pre-approved command run other code before or inside
+// itself: the dynamic linker loads what LD_PRELOAD and LD_AUDIT name and
+// searches LD_LIBRARY_PATH; bats is a bash script, and bash runs the file
+// BASH_ENV names, takes its options from SHELLOPTS, expands PS4 while tracing and
+// imports each BASH_FUNC_name%% function. A key `NAME+` is a `NAME+=value`
+// assignment.
+const LOADER_ENV = /^(LD_\w*|BASH_ENV|SHELLOPTS|PS4|BASH_FUNC_[^=]*)\+?$/;
+// env accepts `BASH_FUNC_name%%=...`, which is no shell assignment word.
+const BASH_FUNC_WORD = /^BASH_FUNC_[^=]*=/;
+
+function blockLoaderEnv(cmd, name) {
+    return block(
+        `Blocked: \`${cmd}\` run with ${name.replace(/\+$/, '')} set: LD_*, BASH_ENV, SHELLOPTS, PS4 and BASH_FUNC_* ` +
+            'make a pre-approved command run other code. Run it without the variable.'
+    );
+}
+
+function blockCheckerPath(cmd) {
+    return block(
+        `Blocked: PATH was changed before \`${cmd}\`, so bash may look it up in a directory a branch committed ` +
+            'and run that file instead. Run it with the PATH you already have.'
+    );
+}
+
 // Stands for a GH_REPO value this hook cannot read; it names no repository, so gh writes are refused.
 const UNREADABLE_REPO = 'a value this hook cannot read';
 
@@ -609,6 +638,8 @@ function noteAssigned(name, what, state) {
     if (CONFIG_HOME_ENV.test(base)) return blockConfigHome(what);
     if (base.includes('GIT_CONFIG')) return blockSettingsEnvOverwrite(what);
     if (PATH_ENV.test(base)) state.pathChanged = true;
+    // The name may be exported already (LD_LIBRARY_PATH often is).
+    if (LOADER_ENV.test(base)) (state.exportedEnv ??= {})[base] = null;
     noteGhRepo(base, UNREADABLE_REPO, state);
     // `read SHELLCHECK_OPTS`, `printf -v SHELLCHECK_OPTS`: a value this hook cannot read; see shellcheckOptsRefusal().
     if (base === 'SHELLCHECK_OPTS') {
@@ -2783,7 +2814,7 @@ function exportAssigned(assignments, state) {
         // noteAssigned() records that one for a GH_REPO already exported.
         if (name === 'GH_REPO' && value !== null) state.exportedGhRepo = value;
         if (name === 'PATH' && value !== null) state.exportedPath = value;
-        if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name)) {
+        if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name) || LOADER_ENV.test(name)) {
             (state.exportedEnv ??= {})[name] = value;
         }
     }
@@ -2832,6 +2863,10 @@ function checkSegment(words, state) {
             if (optsRefusal) return optsRefusal;
             // PATH is exported already, so `PATH=planted:$PATH; git log` reaches the git after it.
             if (Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) state.pathChanged = true;
+            // A loader variable may be exported already, so the statement alone counts.
+            for (const [k, value] of Object.entries(inlineEnv)) {
+                if (LOADER_ENV.test(k)) (state.exportedEnv ??= {})[k] = value;
+            }
             // After `set -a` the statement exports what it assigns.
             if (state.allexport === true) exportAssigned(inlineEnv, state);
             for (const [k, value] of Object.entries(inlineEnv)) {
@@ -2889,6 +2924,16 @@ function checkSegment(words, state) {
         // Only env's own leading options and NAME=value words are scanned; the
         // wrapped command's arguments (e.g. `--title -Sx`) are not env options.
         if (cmd === 'env') {
+            // Take env's leading BASH_FUNC_name%% words out, or the first one reads as the command.
+            for (let k = 1; k < w.length; k++) {
+                if (BASH_FUNC_WORD.test(w[k])) {
+                    const eq = w[k].indexOf('=');
+                    inlineEnv[w[k].slice(0, eq)] = w[k].slice(eq + 1);
+                    w.splice(k--, 1);
+                } else if (!isAssignment(w[k]) && !w[k].startsWith('-') && !['-u', '--unset', '-C', '--chdir', '-a', '--argv0'].includes(w[k - 1])) {
+                    break;
+                }
+            }
             for (let k = 1; k < w.length; k++) {
                 const a = w[k];
                 if (isAssignment(a)) continue;
@@ -3030,6 +3075,16 @@ function checkSegment(words, state) {
                 `${cmd} command line the allow rules pre-approve. Write the ${cmd} command out in full instead.`
         );
     }
+    // The commands .claude/settings.json pre-approves: none runs with a loader variable set.
+    const syntaxCheck = SHELLS.has(cmd) && args.some((a) => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
+    const nodeTest = (cmd === 'node' || cmd === 'nodejs') && args.includes('--test');
+    if (cmd === 'git' || cmd === 'shellcheck' || cmd === 'bats' || syntaxCheck || nodeTest) {
+        const loader = Object.keys({ ...(state.exportedEnv ?? {}), ...inlineEnv }).find((k) => LOADER_ENV.test(k));
+        if (loader !== undefined) return blockLoaderEnv(cmd, loader);
+    }
+    // git and bats have their own PATH checks below.
+    const pathChanged = state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k));
+    if (pathChanged && (cmd === 'shellcheck' || syntaxCheck || nodeTest)) return blockCheckerPath(cmd);
     const envPath = inlineEnv.PATH ?? state.exportedPath;
     // Nested analysis (`bash -c '...'`, `eval`) sees this segment's PATH, but
     // anything it exports stays inside it, as in a real subshell.
@@ -3110,7 +3165,7 @@ function checkSegment(words, state) {
             const name = eq === -1 ? a : a.slice(0, eq);
             // `export PAGER+=x` appends: WATCHED_ENV anchors PAGER$, so it is matched without the `+`,
             // and the key keeps it for riskyEnv(), which reads `NAME+` as an append.
-            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name)) {
+            if (/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\+$/, '')) || BATS_ENV.test(name) || LOADER_ENV.test(name)) {
                 (state.exportedEnv ??= {})[name] = eq === -1 ? null : a.slice(eq + 1);
             }
         }
@@ -3243,6 +3298,8 @@ function checkSegment(words, state) {
         if (envRefusal) return envRefusal;
         const target = batsUpdaterArg(args);
         if (target !== undefined) return checkUpdaterRun(envPath, state, `\`bats ${target}\``);
+        // The stubs PATH the updater needs under bats stays allowed.
+        if (pathChanged && (state.noStubs || !stubsDirOk(envPath))) return blockCheckerPath(cmd);
         const textSecret = checkSecretStdinText(cmd, hereString, heredocBody) ?? checkSecretInputs(cmd, inputs, /\.(?:bats|bash|sh)$/);
         if (textSecret) return textSecret;
         const textValues = batsTextValues(args);

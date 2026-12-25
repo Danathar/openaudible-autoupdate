@@ -140,6 +140,10 @@ const allowed = [
     'MYPATH=x git log -1',
     'PATHS=x; git log -1',
     `PATH=${PROJECT}/tests/stubs:$PATH bats tests/unit; git log -1`,
+    // a loader-like name that is only read, or one that loads nothing
+    'echo "$LD_LIBRARY_PATH"; git log -1',
+    'MYLD_PRELOAD=x git log -1',
+    'env -u FOO BAR=1 bats tests/unit',
     'echo "$PATH"; git log -1',
     // arithmetic on a name git takes nothing from, a subshell that prints PATH, and quoted or heredoc text
     '(( i = 1 )); git log -1',
@@ -785,6 +789,23 @@ const blocked = [
     ['for PATH in planted; do git log -1; done', 'changes PATH before git'],
     ['(PATH=planted:$PATH; git log -1)', 'changes PATH before git'],
     ["PATH=planted:$PATH bash -c 'git log -1'", 'changes PATH before git'],
+    // PATH changed before another pre-approved command
+    ['PATH=planted:$PATH shellcheck --version', 'PATH was changed before `shellcheck`'],
+    ['PATH=planted:$PATH; bash -n openaudible-autoupdate.sh', 'PATH was changed before `bash`'],
+    ['export PATH=planted:$PATH; node --test .claude/hooks/tests/', 'PATH was changed before `node`'],
+    ['PATH=planted:$PATH bats tests/unit', 'PATH was changed before `bats`'],
+    ['read PATH <<< planted; bats tests/unit', 'PATH was changed before `bats`'],
+    // variables that make a pre-approved command run other code
+    ['LD_PRELOAD=/tmp/x.so git log -1', 'with LD_PRELOAD set'],
+    ['LD_PRELOAD+=/tmp/x.so git log -1', 'with LD_PRELOAD set'],
+    ['export LD_AUDIT=/tmp/x.so; shellcheck --version', 'with LD_AUDIT set'],
+    ['LD_LIBRARY_PATH=/tmp/x; git log -1', 'with LD_LIBRARY_PATH set'],
+    ['read LD_LIBRARY_PATH <<< /tmp/x; git log -1', 'with LD_LIBRARY_PATH set'],
+    ['set -a; BASH_ENV=/tmp/x; bats tests/unit', 'with BASH_ENV set'],
+    ['BASH_ENV=/tmp/x bash -n openaudible-autoupdate.sh', 'with BASH_ENV set'],
+    ['LD_PRELOAD=/tmp/x.so node --test .claude/hooks/tests/', 'with LD_PRELOAD set'],
+    ["env SHELLOPTS=xtrace 'PS4=$(/tmp/x)' bats tests/unit", 'with SHELLOPTS set'],
+    ["env -u FOO 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
     // a directory change that may leave the checkout, before git: the operand checks resolve paths against the checkout
     ['cd /tmp && git diff -- x .env', 'may move the shell out of this checkout'],
     ['cd /tmp; git diff -- x .env', 'may move the shell out of this checkout'],

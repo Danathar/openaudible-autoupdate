@@ -179,6 +179,11 @@ Rules that never bend, whatever the task says:
     variables, since `n=HOME=1` or `r=/tmp` then assigns `HOME` with no
     `HOME=` word; and git run after `PATH` was changed, because bash may
     then find a committed file named `git` first.
+  - Running other code inside a pre-approved command: git, shellcheck, bats,
+    `bash -n` or `node --test` with `LD_*`, `BASH_ENV`, `SHELLOPTS`, `PS4` or
+    `BASH_FUNC_*` set inline, through `env`, exported or assigned earlier in the
+    command; and shellcheck, `bash -n`, `node --test` or bats after `PATH` was
+    changed (bats may still run with a stubs directory first on `PATH`).
   - Starting git somewhere else: git after a `cd`, `pushd` or `popd` that may
     leave the checkout, including a relative `cd` that follows a command such
     as `ln -s` or `git checkout` in the same call (inside a later `$(...)` or
