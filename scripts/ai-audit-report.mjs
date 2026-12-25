@@ -75,7 +75,7 @@ export function findSignature(body) {
 }
 
 /** Trimmed body lines outside fenced code blocks (examples, not statements). */
-function* unfencedLines(body) {
+export function* unfencedLines(body) {
     let fence = null;
     for (const line of lines(body)) {
         const trimmed = line.trim();
