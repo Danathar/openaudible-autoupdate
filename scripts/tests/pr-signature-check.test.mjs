@@ -9,7 +9,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-import { MISSING, main } from '../pr-signature-check.mjs';
+import { MISSING, MISSING_ISSUE, main } from '../pr-signature-check.mjs';
 import { findSignature } from '../ai-audit-report.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -23,6 +23,10 @@ function run(env) {
     const code = main(env, { write: (s) => { written += s; } });
     return { code, written };
 }
+
+// Signature cases. Each is run with an issue statement appended, so that only
+// the signature decides.
+const ISSUE = '\n\nRefs #1\n';
 
 const PASSING = [
     `**Summary:** a change.\n\nCloses #1\n\n${SIG}\n`,
@@ -54,7 +58,7 @@ const FAILING = [
 test('a body the audit accepts passes, with no error line', () => {
     for (const body of PASSING) {
         assert.notEqual(findSignature(body), null, JSON.stringify(body));
-        const { code, written } = run({ PR_BODY: body });
+        const { code, written } = run({ PR_BODY: `${body}${ISSUE}` });
         assert.equal(code, 0, JSON.stringify(body));
         assert.doesNotMatch(written, /::error::/);
     }
@@ -63,10 +67,44 @@ test('a body the audit accepts passes, with no error line', () => {
 test('a body the audit rejects fails with one error line', () => {
     for (const body of FAILING) {
         assert.equal(findSignature(body), null, JSON.stringify(body));
-        const { code, written } = run(body === undefined ? {} : { PR_BODY: body });
+        // ISSUE goes first: a fence left open in the body must not swallow it.
+        const { code, written } = run({ PR_BODY: `${ISSUE}${body ?? ''}` });
         assert.equal(code, 1, JSON.stringify(body));
         assert.equal(written, `${MISSING}\n`);
     }
+});
+
+test('a signed body that names its issue passes', () => {
+    for (const statement of [
+        'Closes #1',
+        'This fixes: #12.',
+        'Resolved Danathar/openaudible-autoupdate#3',
+        'Refs #4 (the rest needs a person)',
+        'No issue: a test-only follow-up',
+    ]) {
+        const { code, written } = run({ PR_BODY: `${statement}\n\n${SIG}` });
+        assert.equal(code, 0, `${statement}: ${written}`);
+    }
+});
+
+test('a signed body that names no issue fails', () => {
+    for (const statement of [
+        '',
+        'Follows #336 and #334.',
+        'No issue',
+        'This prefixes #1',
+        'Closes Danathar/other#1',
+        'Write `Closes #1` in the body.',
+        '```\nCloses #1\n```',
+    ]) {
+        const { code, written } = run({ PR_BODY: `${statement}\n\n${SIG}` });
+        assert.equal(code, 1, JSON.stringify(statement));
+        assert.equal(written, `${MISSING_ISSUE}\n`);
+    }
+});
+
+test('a body with neither reports both', () => {
+    assert.equal(run({ PR_BODY: '' }).written, `${MISSING}\n${MISSING_ISSUE}\n`);
 });
 
 test('the body is never printed back', () => {
@@ -76,7 +114,7 @@ test('the body is never printed back', () => {
 
 test('run as a command, it exits with the check result and reads PR_BODY', () => {
     const env = { PATH: process.env.PATH };
-    const ok = spawnSync(process.execPath, [SCRIPT], { env: { ...env, PR_BODY: SIG }, encoding: 'utf8' });
+    const ok = spawnSync(process.execPath, [SCRIPT], { env: { ...env, PR_BODY: `Refs #1\n${SIG}` }, encoding: 'utf8' });
     assert.equal(ok.status, 0, ok.stderr);
     const missing = spawnSync(process.execPath, [SCRIPT], { env, encoding: 'utf8' });
     assert.equal(missing.status, 1, missing.stderr);
