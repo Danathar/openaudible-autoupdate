@@ -84,6 +84,7 @@ test('a signed body that names its issue passes', () => {
     ]) {
         const { code, written } = run({ PR_BODY: `${statement}\n\n${SIG}` });
         assert.equal(code, 0, `${statement}: ${written}`);
+        assert.match(written, /names its issue/);
     }
 });
 
@@ -95,11 +96,13 @@ test('a signed body that names no issue fails', () => {
         'This prefixes #1',
         'Closes Danathar/other#1',
         'Write `Closes #1` in the body.',
+        'Closes `all of` #1',
         '```\nCloses #1\n```',
     ]) {
         const { code, written } = run({ PR_BODY: `${statement}\n\n${SIG}` });
         assert.equal(code, 1, JSON.stringify(statement));
         assert.equal(written, `${MISSING_ISSUE}\n`);
+        assert.match(written, /^::error::.*names no issue/);
     }
 });
 

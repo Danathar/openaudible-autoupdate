@@ -30,7 +30,8 @@ export const MISSING_ISSUE =
     "::error::The pull request body names no issue. Add 'Closes #N' when merging resolves the issue, or a line of its own that starts with 'Refs #N', or one like 'No issue: <reason>'. The weekly agent audit (agent-audit.yml) reads it.";
 
 // GitHub's closing keywords, for an issue of this repository. A keyword inside
-// inline code closes nothing, so code spans are dropped before matching.
+// inline code closes nothing, so each code span becomes a lone backtick before
+// matching, which also keeps the words on either side of it apart.
 const CLOSING_KEYWORD = new RegExp(
     `\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?):?\\s+(?:${REPO})?#\\d+(?![\\w-])`,
     'i'
@@ -39,7 +40,7 @@ const CLOSING_KEYWORD = new RegExp(
 function namesIssue(body) {
     if (findIssueStatement(body) !== null) return true;
     for (const line of unfencedLines(body)) {
-        if (CLOSING_KEYWORD.test(line.replace(/`[^`]*`/g, ''))) return true;
+        if (CLOSING_KEYWORD.test(line.replace(/`[^`]*`/g, '`'))) return true;
     }
     return false;
 }
