@@ -24,5 +24,17 @@
         "hive-review"
       ]
     }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the shellcheck release ci.yml, claude.yml and ai-fix.yml download. The version and checksum are plain env values no built-in manager reads. The datasource is github-release-attachments so Renovate moves the SHA-256 together with the version.",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yml$/"],
+      "matchStrings": [
+        "SHELLCHECK_VERSION: (?<currentValue>v\\d+\\.\\d+\\.\\d+)\\s+SHELLCHECK_SHA256: (?<currentDigest>[0-9a-f]{64})"
+      ],
+      "depNameTemplate": "koalaman/shellcheck",
+      "datasourceTemplate": "github-release-attachments"
+    }
   ]
 }
