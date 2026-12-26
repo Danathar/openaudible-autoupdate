@@ -2605,6 +2605,8 @@ const NO_INDEX = 'git diff --no-index /dev/null .env';
 const STUBBED = `PATH=${PROJECT}/tests/stubs:$PATH`;
 allowed.push(
     "printf 'git log -1\\n' | sh",
+    "(echo -n 'git log '; echo -1) | sh",
+    "printf '\\x67it status\\n' | sh",
     'echo git status | bash',
     'echo -n git log -1 | sh',
     "printf -- 'git log -1\\n' | sh",
@@ -2662,6 +2664,20 @@ blocked.push(
     [`printf '%%\\n${FORCED}\\n' | sh`, 'force push'],
     [`printf '# %s\\n' '${FORCED}' | sh`, 'force push'],
     [`printf -v line '${FORCED}' | sh`, 'force push'],
+    // Text printed without a line ending is completed by the next.
+    ["(echo -n 'git log '; echo '--output=x') | sh", 'writes a file'],
+    ["(printf 'git log '; printf -- '--output=x\\n') | sh", 'writes a file'],
+    ["(echo -e 'git log \\c'; echo '--output=x') | sh", 'writes a file'],
+    ["printf x; (printf 'git log '; echo '--output=x') | sh", 'writes a file'],
+    // Numeric escapes.
+    ["printf '\\x73udo ls\\n' | sh", 'privilege'],
+    ["echo -e '\\x73udo ls' | sh", 'privilege'],
+    ["echo -e '\\0163udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\x73udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\0163udo ls' | sh", 'privilege'],
+    ["printf '\\163udo ls\\n' | sh", 'privilege'],
+    ["printf '\\u0073udo ls\\n' | sh", 'privilege'],
+    ["printf 'git log \\055-output=x\\n' | sh", 'writes a file'],
     // each text passes alone; the shell runs the cd before the git
     ["(echo 'cd /tmp'; echo 'git log -1') | bash", 'may move the shell out of this checkout'],
     // the text reaches the shell through other commands, prefixes and groups
