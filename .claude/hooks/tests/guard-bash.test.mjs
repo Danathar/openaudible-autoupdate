@@ -144,6 +144,12 @@ const allowed = [
     'echo "$LD_LIBRARY_PATH"; git log -1',
     'MYLD_PRELOAD=x git log -1',
     'env -u FOO BAR=1 bats tests/unit',
+    // a longer name, an argument of the wrapped command, and programs that are not pre-approved (#345)
+    'BASH_ENVIRONMENT=ci git log -1',
+    "env bats tests/unit -f 'BASH_FUNC_x%%=1'",
+    'LD_LIBRARY_PATH=/opt/lib bash build.sh -n1',
+    'LD_LIBRARY_PATH=/opt/lib bash build.sh --dry-run',
+    'LD_LIBRARY_PATH=/opt/lib cargo build --test smoke',
     'echo "$PATH"; git log -1',
     // arithmetic on a name git takes nothing from, a subshell that prints PATH, and quoted or heredoc text
     '(( i = 1 )); git log -1',
@@ -806,6 +812,18 @@ const blocked = [
     ['LD_PRELOAD=/tmp/x.so node --test .claude/hooks/tests/', 'with LD_PRELOAD set'],
     ["env SHELLOPTS=xtrace 'PS4=$(/tmp/x)' bats tests/unit", 'with SHELLOPTS set'],
     ["env -u FOO 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
+    ["env 'BASH_FUNC_echo%%=() { /tmp/x; }' 'BASH_FUNC_test%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
+    ["env --unset FOO 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
+    ["env -C tests 'BASH_FUNC_echo%%=() { /tmp/x; }' bats unit", 'with BASH_FUNC_echo%% set'],
+    ["env --chdir tests 'BASH_FUNC_echo%%=() { /tmp/x; }' bats unit", 'with BASH_FUNC_echo%% set'],
+    ["env -a bats 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
+    ["env --argv0 bats 'BASH_FUNC_echo%%=() { /tmp/x; }' bats tests/unit", 'with BASH_FUNC_echo%% set'],
+    ['BASH_ENV=/tmp/x bash -xn openaudible-autoupdate.sh', 'with BASH_ENV set'],
+    ['BASH_ENV=/tmp/x bash -nx openaudible-autoupdate.sh', 'with BASH_ENV set'],
+    ['LD_PRELOAD=/tmp/x.so nodejs --test .claude/hooks/tests/', 'with LD_PRELOAD set'],
+    // both refusals say what to do instead
+    ['LD_PRELOAD=/tmp/x.so bats tests/unit', 'Run it without the variable'],
+    ['PATH=planted:$PATH shellcheck openaudible-autoupdate.sh', 'Run it with the PATH you already have'],
     // a directory change that may leave the checkout, before git: the operand checks resolve paths against the checkout
     ['cd /tmp && git diff -- x .env', 'may move the shell out of this checkout'],
     ['cd /tmp; git diff -- x .env', 'may move the shell out of this checkout'],
