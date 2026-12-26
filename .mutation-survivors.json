@@ -385,6 +385,13 @@
             "original": "a.slice(1)",
             "replacement": "a",
             "reason": "Equivalent in allexportAfter(): the slice only drops the leading - or + of an option word, and the word is then searched for the letters a and o, which neither sign can match."
+        },
+        {
+            "file": ".claude/hooks/guard-bash.mjs",
+            "mutator": "ConditionalExpression",
+            "original": "/^(GIT_CONFIG_|GIT_SSH)/i.test(name) || WATCHED_ENV.test(name.replace(/\\+$/, '')) || BATS_ENV.test(name) || LOADER_ENV.test(name)",
+            "replacement": "true",
+            "reason": "Harmless in exportAssigned() and the export branch of checkSegment(): every exported name is then recorded in state.exportedEnv, not only the ones a check looks for. Each reader of exportedEnv picks out the names it refuses itself, so recording more can only add a refusal, never drop one."
         }
     ]
 }
