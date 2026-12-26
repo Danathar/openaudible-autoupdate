@@ -111,10 +111,9 @@ What the reading says: the updater itself is quiet, fully covered and still
 matches the vendor's manifest, so the goals in the table above are being met.
 The change flow has moved almost entirely to the command filter: about three
 quarters of the last 30 days' commits maintained it, and none touched the
-updater. The nightly run went red each time the canonical refusal list moved
-ahead of this copy; since 2026-12-25 the `Shared guard files` job fails only
-when this copy matches no version of that list from the last 7 days
-(Danathar/atomic-image-builder#966). The gap that
+updater. The nightly run goes red each time the canonical refusal list moves
+ahead of this copy; that is the cost of keeping the copy in step, which the
+`Shared guard files` job enforces, not a defect in the updater. The gap that
 matters to a user is distribution, not code: the hardening in #63, #104 and
 #172 reaches only people who copied the script after it merged, because
 nothing tells someone with an existing install how to refresh it (#315).
