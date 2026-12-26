@@ -53,6 +53,7 @@ const CLASS_KEYWORDS = {
     'plain-file read': ['plain file'],
     'redirection': ['stdin redirection', 'git log --stdin <.env'],
     'shell expansion': ["$'...'", 'tilde'],
+    'shell standard input': ["printf's format string", 'here-string', 'here-document'],
     'test runner file option': ['bats', '--setup-suite-file', '--gather-test-outputs-in'],
     'unlisted program': ['setarch'],
     'wrapper': ['wrapper'],

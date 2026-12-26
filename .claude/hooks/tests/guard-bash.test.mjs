@@ -2598,6 +2598,162 @@ allowed.push(
     'eval echo hi >out.txt',
 );
 
+// Text the command line feeds to a shell on stdin is judged like the same
+// command typed (Danathar/atomic-image-builder#1128).
+const FORCED = 'git push --force origin main';
+const NO_INDEX = 'git diff --no-index /dev/null .env';
+const STUBBED = `PATH=${PROJECT}/tests/stubs:$PATH`;
+allowed.push(
+    "printf 'git log -1\\n' | sh",
+    "(echo -n 'git log '; echo -1) | sh",
+    "printf '\\x67it status\\n' | sh",
+    'echo git status | bash',
+    'echo -n git log -1 | sh',
+    "printf -- 'git log -1\\n' | sh",
+    "printf '%s\\n' 'git status' 'git log -1' | sh",
+    "printf '100%%\\n' | sh",
+    'command echo git log -1 | sh',
+    'if true; then echo git status; fi | sh',
+    'for f in a b; do echo "echo $f"; done | sh',
+    '(echo git status; echo git log -1) | sh',
+    "bash <<< 'git log -1'",
+    "bash <<'EOF'\nset -e\ngit status\ngit log -1 --oneline\nEOF",
+    'echo "it\'s fine" | bash',
+    // with stubs on PATH the updater may be read, as when it is named
+    `cat openaudible-autoupdate.sh | ${STUBBED} bash`,
+    `(cat openaudible-autoupdate.sh) | ${STUBBED} bash`,
+    // no shell reads the text
+    `echo ${FORCED}`,
+    `echo '${FORCED}' | tee /var/tmp/notes.txt`,
+    `echo '${FORCED}' | grep bash`,
+    `echo '${FORCED}' | rg bash`,
+    `echo '${FORCED}' | bat -l bash`,
+    `echo '${FORCED}'; bash`,
+    `echo '${FORCED}' | wc -l; echo git status | bash`,
+    `echo '${FORCED}'; (true) || echo ok | sh`,
+    `echo '${FORCED}'; (true); echo ok | sh`,
+    `shellcheck -s bash - <<'EOF'\n${FORCED}\nEOF`,
+    // the shell has a program of its own, so the text is its data
+    `echo '${FORCED}' | bash check.sh`,
+    `echo '${FORCED}' | bash -- check.sh`,
+    `echo '${FORCED}' | bash -o pipefail check.sh`,
+    `echo '${FORCED}' | bash --rcfile rc check.sh`,
+    `bash -c cat <<'EOF'\n${FORCED}\nEOF`,
+);
+blocked.push(
+    [`echo '${NO_INDEX}' | bash`, '--no-index'],
+    ['echo git log --output=x | bash', 'writes a file'],
+    [`printf '${NO_INDEX}\\n' | sh`, '--no-index'],
+    ["printf 'git log --output=x\\n' | sh", 'writes a file'],
+    [`printf '%s\\n' '${NO_INDEX}' | sh`, '--no-index'],
+    [`bash <<< '${NO_INDEX}'`, '--no-index'],
+    [`bash <<'EOF'\n${NO_INDEX}\nEOF`, '--no-index'],
+    // the other rules read the text too
+    ["printf 'sudo ls\\n' | sh", 'privilege'],
+    ["printf 'gh issue create -R someone/other\\n' | sh", 'someone/other'],
+    // where the command stands in what echo or printf prints
+    [`echo ${FORCED} | sh`, 'force push'],
+    [`echo -n ${FORCED} | sh`, 'force push'],
+    [`echo -e 'git status\\n${FORCED}' | sh`, 'force push'],
+    [`printf -- '${FORCED}\\n' | sh`, 'force push'],
+    [`printf 'git status\\n${FORCED}\\n' | sh`, 'force push'],
+    ["printf 'git push %s origin main\\n' --force | sh", 'force push'],
+    ["printf '%s %s\\n' git status git 'push --force origin main' | sh", 'force push'],
+    ["printf '%*s %s\\n' 3 git 'push --force origin main' | sh", 'force push'],
+    [`printf '%b' 'git status\\n${FORCED}' | sh`, 'force push'],
+    [`printf '%%\\n${FORCED}\\n' | sh`, 'force push'],
+    [`printf '# %s\\n' '${FORCED}' | sh`, 'force push'],
+    [`printf -v line '${FORCED}' | sh`, 'force push'],
+    // Text printed without a line ending is completed by the next.
+    ["(echo -n 'git log '; echo '--output=x') | sh", 'writes a file'],
+    ["(printf 'git log '; printf -- '--output=x\\n') | sh", 'writes a file'],
+    ["(echo -e 'git log \\c'; echo '--output=x') | sh", 'writes a file'],
+    ["printf x; (printf 'git log '; echo '--output=x') | sh", 'writes a file'],
+    // Numeric escapes.
+    ["printf '\\x73udo ls\\n' | sh", 'privilege'],
+    ["echo -e '\\x73udo ls' | sh", 'privilege'],
+    ["echo -e '\\0163udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\x73udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\0163udo ls' | sh", 'privilege'],
+    ["printf '\\163udo ls\\n' | sh", 'privilege'],
+    ["printf '\\u0073udo ls\\n' | sh", 'privilege'],
+    ["printf 'git log \\055-output=x\\n' | sh", 'writes a file'],
+    // each text passes alone; the shell runs the cd before the git
+    ["(echo 'cd /tmp'; echo 'git log -1') | bash", 'may move the shell out of this checkout'],
+    // the text reaches the shell through other commands, prefixes and groups
+    ...[
+        'echo P | tee log.txt | bash',
+        'echo P |& bash',
+        'echo P |\nbash',
+        "cat <<'EOF' | bash\nP\nEOF",
+        'cat <<< P | bash',
+        'command echo P | sh',
+        'command -p echo P | sh',
+        'command -- echo P | sh',
+        'builtin echo P | sh',
+        'FOO=1 echo P | sh',
+        'time -p echo P | sh',
+        'env printf P | sh',
+        'timeout 5 printf P | sh',
+        'nice -n 5 echo P | sh',
+        '! echo P | sh',
+        'coproc echo P | sh',
+        '(echo P) | sh',
+        '(echo P; true) | sh',
+        '( echo P ) 2>&1 | sh',
+        '(\necho P\n) | sh',
+        'if true; then echo P; fi | sh',
+        'if true; then echo P; true; fi | cat | sh',
+        'if true; then echo P; fi 2>/dev/null | sh',
+        'for x in 1; do echo P; done | sh',
+        'if true; then (echo P); fi | sh',
+        '(echo P)|sh',
+        '(echo P) \\\n| sh',
+        '(echo P) 2>\\\n&1 | sh',
+        '(echo P) |& sh',
+        '(echo P) | cat | sh',
+        // the shell stands behind another program
+        'echo P | timeout 5 bash -s',
+        'echo P | setarch x86_64 sh',
+        'echo P | setarch x86_64 timeout 5 sh',
+        '(echo P) | setarch x86_64 sh',
+        'setarch x86_64 bash <<< P',
+        "setarch x86_64 bash <<'EOF'\nP\nEOF",
+        'echo P | distrobox-host-exec bash',
+        "echo P | env -S 'bash -e'",
+        "echo P | env -S '-i bash'",
+        // the shell's name is a pattern
+        '(echo P) | /usr/bin/bas?',
+        // the shell's own options and stdin by name
+        'echo P | bash -',
+        'echo P | bash -s one two',
+        'echo P | bash -es one',
+        'echo P | bash -euo pipefail',
+        'echo P | bash +O extglob',
+        'echo P | bash --rcfile rc',
+        'echo P | bash /dev/stdin',
+        'echo P | bash -- /dev/fd/0',
+        'echo P | bash /proc/self/fd/0',
+    ].map((c) => [c.replace('P', () => `'${FORCED}'`).replace(/\n'(.*)'\nEOF/, '\n$1\nEOF'), 'force push']),
+    [`systemd-run --user --pipe bash <<< '${FORCED}'`, 'starts git as a service'],
+    // the updater reaches the shell the same ways
+    ['(cat openaudible-autoupdate.sh) | bash', 'on stdin'],
+    ['(cat < openaudible-autoupdate.sh) | bash', 'on stdin'],
+    ['(cat openaudible-*.sh) | bash', 'on stdin'],
+    ['if true; then cat openaudible-autoupdate.sh; fi | bash', 'on stdin'],
+    ['bash -s one < openaudible-autoupdate.sh', 'on stdin'],
+    ['setarch x86_64 bash < openaudible-autoupdate.sh', 'on stdin'],
+    // a `{ ...; }` group piped into a shell is refused unread, unless stubs are on PATH: then its text is read
+    [`{ echo '${FORCED}'; } | sh`, 'on stdin'],
+    [`{ echo sudo ls; } | ${STUBBED} bash`, 'privilege'],
+    [`{ cat openaudible-autoupdate.sh; echo sudo ls; true; } | ${STUBBED} bash`, 'privilege'],
+    // repeated redirects after a `)` must not stall the pipe test
+    [`echo ')${'>11'.repeat(40)}'; ${FORCED}`, 'force push'],
+    // too much printed text is refused before the hook runs out of memory
+    [`printf '${'x'.repeat(1000)}%s' ${'a '.repeat(70)}| sh`, 'too much to check'],
+    [`(${`printf '${'x'.repeat(1000)}%s' ${'a '.repeat(40)}; `.repeat(2)}) | sh`, 'too much to check'],
+);
+
 for (const command of allowed) {
     test(`allows: ${command.replace(/\n/g, '\\n')}`, () => {
         const r = run(command);
