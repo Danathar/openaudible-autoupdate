@@ -2883,7 +2883,14 @@ function rerunRefusal(segments, state, calls) {
 /** True when the segment opens a loop, which `done` closes. */
 function opensLoop(words) {
     let k = 0;
-    while (k < words.length && KEYWORDS.has(words[k]) && words[k] !== 'while' && words[k] !== 'until') k++;
+    // `time` and its `-p` may stand before a loop: `time -p for i in 1 2; do ...; done`.
+    while (k < words.length) {
+        if (words[k] === 'time') {
+            k++;
+            while (words[k] === '-p' || words[k] === '--') k++;
+        } else if (KEYWORDS.has(words[k]) && words[k] !== 'while' && words[k] !== 'until') k++;
+        else break;
+    }
     return ['for', 'select', 'while', 'until'].includes(words[k]);
 }
 
@@ -3741,9 +3748,11 @@ function checkSegment(words, state) {
     // seen there is kept too, even one written before eval (`PATH=x eval ...`):
     // in POSIX mode that assignment outlives eval, and keeping it only refuses more.
     // A recorded variable in front of eval is kept the same way when nothing was
-    // exported under its name before. When something was, bash puts that value
-    // back after eval, whatever the text did with the name:
-    // `export GIT_PAGER=x; GIT_PAGER=cat eval true; git log` still runs x.
+    // exported under its name before. When something was, bash usually puts that
+    // value back after eval (`export GIT_PAGER=x; GIT_PAGER=cat eval true` leaves
+    // x), but not in POSIX mode, nor when the text unsets the name first or uses
+    // `declare -g`. So the earlier value comes back only when what eval leaves is
+    // harmless; a risky value left by eval is kept.
     if (cmd === 'eval') {
         const restored = Object.keys(inlineEnv)
             .filter((name) => Object.hasOwn(state.exportedEnv ?? {}, name))
@@ -3757,7 +3766,9 @@ function checkSegment(words, state) {
         }
         if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
         if (inner.pathChanged) state.pathChanged = true;
-        for (const [name, value] of restored) state.exportedEnv[name] = value;
+        for (const [name, value] of restored) {
+            if (riskyEnv({ [name]: state.exportedEnv[name] }) === undefined) state.exportedEnv[name] = value;
+        }
         return null;
     }
     if (DNF.has(cmd)) return checkDnf(cmd, args);

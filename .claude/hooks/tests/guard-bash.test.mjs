@@ -3279,7 +3279,15 @@ test('a variable that reaches a command one step later is refused', () => {
         'export GIT_PAGER=./m; GIT_PAGER=cat eval true; git log -1',
         'export GIT_EDITOR=./m; GIT_EDITOR=true eval :; git commit --amend',
         "export GIT_PAGER=./m; GIT_PAGER=cat eval 'export GIT_PAGER=cat'; git log -1",
+        // unless the text unsets the name, uses declare -g, or bash is in POSIX mode
+        "export GIT_EDITOR=true; GIT_EDITOR=true eval 'unset GIT_EDITOR; export GIT_EDITOR=./m'; git commit --allow-empty",
+        "export GIT_EDITOR=true; GIT_EDITOR=true eval 'declare -gx GIT_EDITOR=./m'; git commit --allow-empty",
+        "sh -c 'export GIT_EDITOR=true; GIT_EDITOR=./m eval true; git commit --allow-empty'",
+        'set -o posix; export GIT_EDITOR=true; GIT_EDITOR=./m eval true; git commit --allow-empty',
         // the next pass of a loop
+        'time for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'time -p while true; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do git diff; time for j in 1; do :; done; export GIT_EXTERNAL_DIFF=./m; done',
         'for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
         'while true; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done',
         'until false; do echo "$(git diff)"; export GIT_EXTERNAL_DIFF=./m; done',
