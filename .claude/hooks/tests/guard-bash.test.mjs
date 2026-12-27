@@ -3242,3 +3242,95 @@ test('every pre-approved Bash prefix is refused on a secret file, or listed as p
         assert.equal(stdin.status, 2, `\`${prefix} < .env\` is pre-approved and was not refused: ${stdin.stderr}`);
     }
 });
+
+// A command is written in one place and runs in another, with what has been
+// exported by then. Each row runs the program the variable names in real bash.
+test('a variable that reaches a command one step later is refused', () => {
+    for (const command of [
+        // a substitution, after the export
+        'export GIT_EXTERNAL_DIFF=./m; echo "$(git diff HEAD)"',
+        'set -a; GIT_EXTERNAL_DIFF=./m; x="$(git diff)"',
+        'export LD_PRELOAD=./x.so; echo "$(git diff)"',
+        'export PATH=/tmp/p:$PATH; x=$(shellcheck a.sh)',
+        // a function body, at the call
+        'f() { git diff; }; export GIT_EXTERNAL_DIFF=./m; f',
+        'f() { git diff; }; GIT_EXTERNAL_DIFF=./m f',
+        'f() ( git diff ); GIT_EXTERNAL_DIFF=./m f',
+        'g() { git diff; }; f() { g; }; export GIT_EXTERNAL_DIFF=./m; f',
+        'f() { echo "$(git diff)"; }; export GIT_EXTERNAL_DIFF=./m; f',
+        'f() { shellcheck a.sh; }; export PATH=/tmp/p:$PATH; f',
+        // the text of a shell or eval started with the variable
+        "env GIT_EXTERNAL_DIFF=./m bash -c 'git diff'",
+        "GIT_EXTERNAL_DIFF=./m bash -c 'git diff'",
+        "GIT_EXTERNAL_DIFF=./m flock l -c 'git diff'",
+        "env LD_PRELOAD=./x.so bash -c 'git diff'",
+        "env BATS_FORMATTER=/tmp/x bash -c 'bats tests/unit'",
+        'GIT_EXTERNAL_DIFF=./m eval git diff',
+        "GIT_PAGER=cat eval 'export GIT_EXTERNAL_DIFF=./m'; git diff",
+        // a trap action, with what the whole line exports
+        "trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=./m",
+        "trap 'node --test scripts/tests/' EXIT; export LD_PRELOAD=./x.so",
+        "trap 'shellcheck a.sh' EXIT; export PATH=/tmp/p:$PATH",
+        'trap f EXIT; f() { git diff; }; export GIT_EXTERNAL_DIFF=./m',
+        // a trap set by the text of an eval outlives it
+        `eval "trap 'git diff' EXIT"; export GIT_EXTERNAL_DIFF=./m`,
+        `builtin trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=./m`,
+        // bash puts the exported value back after eval
+        'export GIT_PAGER=./m; GIT_PAGER=cat eval true; git log -1',
+        'export GIT_EDITOR=./m; GIT_EDITOR=true eval :; git commit --amend',
+        "export GIT_PAGER=./m; GIT_PAGER=cat eval 'export GIT_PAGER=cat'; git log -1",
+        // unless the text unsets the name, uses declare -g, or bash is in POSIX mode
+        "export GIT_EDITOR=true; GIT_EDITOR=true eval 'unset GIT_EDITOR; export GIT_EDITOR=./m'; git commit --allow-empty",
+        "export GIT_EDITOR=true; GIT_EDITOR=true eval 'declare -gx GIT_EDITOR=./m'; git commit --allow-empty",
+        "sh -c 'export GIT_EDITOR=true; GIT_EDITOR=./m eval true; git commit --allow-empty'",
+        'set -o posix; export GIT_EDITOR=true; GIT_EDITOR=./m eval true; git commit --allow-empty',
+        // the next pass of a loop
+        'time for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'time -p while true; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do git diff; time for j in 1; do :; done; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'while true; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done',
+        'until false; do echo "$(git diff)"; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do for j in 1; do git diff; done; export GIT_EXTERNAL_DIFF=./m; done',
+        'f() { git diff; }; for i in 1 2; do f; export GIT_EXTERNAL_DIFF=./m; done',
+        // a harmless export in a called body: local, or in a subshell, or never run
+        'f() { declare -x GIT_EDITOR=true; }; export GIT_EDITOR=./m; f; git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; (f); git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; f | cat; git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; false && f; git commit --allow-empty',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+    }
+});
+
+test('an export that does not reach the command, or is harmless, is not refused', () => {
+    for (const command of [
+        // the command has run before the export
+        'git diff; export GIT_EXTERNAL_DIFF=./m',
+        'x="$(git diff)"; export GIT_EXTERNAL_DIFF=./m',
+        'f() { git diff; }; f; export GIT_EXTERNAL_DIFF=./m',
+        // a later cd is not held against an earlier substitution
+        'export GIT_PAGER=cat; x="$(git log -1)"; cd /tmp',
+        // values and names git is allowed to have
+        'export GIT_PAGER=cat; x="$(git log -1)"',
+        "GIT_PAGER=cat bash -c 'git log -1'",
+        'f() { git log -1; }; export GIT_PAGER=cat; f',
+        'export LC_ALL=C; echo "$(git diff --stat)"',
+        "trap 'git log -1' EXIT; export FOO=1",
+        // only exports are added to a trap action, not a later directory change
+        "trap 'git status' EXIT; export GIT_PAGER=cat; cd scripts",
+        // a loop that exports nothing risky, or only after it has ended
+        'for i in 1 2; do git log -1; export GIT_PAGER=cat; done',
+        'for i in 1 2; do git diff; done; export GIT_EXTERNAL_DIFF=./m',
+        'for i in 1 2; do git status; cd scripts; export GIT_PAGER=cat; done',
+        // no checked command where the variable reaches
+        'f() { echo hi; }; export GIT_EXTERNAL_DIFF=./m; f',
+        `trap 'rm -f "$t"' EXIT; export GIT_EXTERNAL_DIFF=./m; echo "$(date)"`,
+        // a function that calls itself ends
+        'f() { f; }; export GIT_PAGER=cat; f',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+    }
+});
