@@ -3293,6 +3293,11 @@ test('a variable that reaches a command one step later is refused', () => {
         'until false; do echo "$(git diff)"; export GIT_EXTERNAL_DIFF=./m; done',
         'for i in 1 2; do for j in 1; do git diff; done; export GIT_EXTERNAL_DIFF=./m; done',
         'f() { git diff; }; for i in 1 2; do f; export GIT_EXTERNAL_DIFF=./m; done',
+        // a harmless export in a called body: local, or in a subshell, or never run
+        'f() { declare -x GIT_EDITOR=true; }; export GIT_EDITOR=./m; f; git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; (f); git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; f | cat; git commit --allow-empty',
+        'f() { export GIT_EDITOR=true; }; export GIT_EDITOR=./m; false && f; git commit --allow-empty',
     ]) {
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);

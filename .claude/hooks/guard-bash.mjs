@@ -2917,9 +2917,20 @@ function calledBodyRefusal(words, state, calls = new Set()) {
     }
     const inner = startedWith(inlineEnv, state);
     if (!hasExports(inner)) return null;
+    // The body exports into its own copy: a call may run in a subshell or not at
+    // all (`(f)`, `f | cat`, `false && f`), and `declare -x` in a function is
+    // local, so a harmless value here must not hide a risky one exported before.
+    const start = { ...inner.exportedEnv };
+    inner.exportedEnv = { ...start };
     for (const body of bodies) {
         const r = rerunRefusal(body.segments ?? tokenize(body.text), inner, new Set([...calls, body]));
         if (r) return r;
+    }
+    for (const [name, value] of Object.entries(inner.exportedEnv)) {
+        if (Object.hasOwn(start, name) && start[name] === value) continue;
+        if (!Object.hasOwn(state.exportedEnv ?? {}, name) || riskyEnv({ [name]: value }) !== undefined) {
+            (state.exportedEnv ??= {})[name] = value;
+        }
     }
     return null;
 }
