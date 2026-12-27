@@ -2619,6 +2619,18 @@ allowed.push(
     "bash <<< 'git log -1'",
     "bash <<'EOF'\nset -e\ngit status\ngit log -1 --oneline\nEOF",
     'echo "it\'s fine" | bash',
+    // a text that ends its line is not completed by the next one
+    "(echo 'git log '; echo --output=x) | sh",
+    "(echo -e 'git log '; echo --output=x) | sh",
+    "(cat <<< 'git log '; echo --output=x) | sh",
+    // `\n` is two characters to echo without -e and to printf's %s
+    "echo -n 'echo a\\nsudo ls' | bash",
+    "printf '%s\\n' 'echo a\\nsudo ls' | sh",
+    // `\c` ends the output
+    "echo -e 'git status\\c\\nsudo ls' | sh",
+    "printf '%b\\n%s' 'git status\\c' 'sudo ls' | sh",
+    // a format with no conversion prints once, whatever arguments follow
+    "printf 'git status\\n' extra | sh",
     // with stubs on PATH the updater may be read, as when it is named
     `cat openaudible-autoupdate.sh | ${STUBBED} bash`,
     `(cat openaudible-autoupdate.sh) | ${STUBBED} bash`,
@@ -2632,12 +2644,19 @@ allowed.push(
     `echo '${FORCED}' | wc -l; echo git status | bash`,
     `echo '${FORCED}'; (true) || echo ok | sh`,
     `echo '${FORCED}'; (true); echo ok | sh`,
+    // a closing word that echo prints closes no group
+    `echo '${FORCED}'; echo done | sh`,
+    // only echo and printf print their arguments
+    `grep '${FORCED}' notes.txt | sh`,
     `shellcheck -s bash - <<'EOF'\n${FORCED}\nEOF`,
     // the shell has a program of its own, so the text is its data
     `echo '${FORCED}' | bash check.sh`,
     `echo '${FORCED}' | bash -- check.sh`,
     `echo '${FORCED}' | bash -o pipefail check.sh`,
     `echo '${FORCED}' | bash --rcfile rc check.sh`,
+    `echo '${FORCED}' | bash -e check.sh`,
+    `echo '${FORCED}' | bash --posix check.sh`,
+    `echo '${FORCED}' | bash run-checks.sh`,
     `bash -c cat <<'EOF'\n${FORCED}\nEOF`,
 );
 blocked.push(
@@ -2655,11 +2674,13 @@ blocked.push(
     [`echo ${FORCED} | sh`, 'force push'],
     [`echo -n ${FORCED} | sh`, 'force push'],
     [`echo -e 'git status\\n${FORCED}' | sh`, 'force push'],
+    [`echo -ne 'git status\\n${FORCED}' | sh`, 'force push'],
     [`printf -- '${FORCED}\\n' | sh`, 'force push'],
     [`printf 'git status\\n${FORCED}\\n' | sh`, 'force push'],
     ["printf 'git push %s origin main\\n' --force | sh", 'force push'],
     ["printf '%s %s\\n' git status git 'push --force origin main' | sh", 'force push'],
     ["printf '%*s %s\\n' 3 git 'push --force origin main' | sh", 'force push'],
+    ["printf 'git push %*s origin main\\n' 3 --force | sh", 'force push'],
     [`printf '%b' 'git status\\n${FORCED}' | sh`, 'force push'],
     [`printf '%%\\n${FORCED}\\n' | sh`, 'force push'],
     [`printf '# %s\\n' '${FORCED}' | sh`, 'force push'],
@@ -2677,6 +2698,11 @@ blocked.push(
     ["printf '%b' '\\0163udo ls' | sh", 'privilege'],
     ["printf '\\163udo ls\\n' | sh", 'privilege'],
     ["printf '\\u0073udo ls\\n' | sh", 'privilege'],
+    ["printf '%b' '\\163udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\u0073udo ls' | sh", 'privilege'],
+    ["printf '%b' '\\U00000073udo ls' | sh", 'privilege'],
+    ["echo -e '\\u0073udo ls' | sh", 'privilege'],
+    ["echo -e '\\U00000073udo ls' | sh", 'privilege'],
     ["printf 'git log \\055-output=x\\n' | sh", 'writes a file'],
     // each text passes alone; the shell runs the cd before the git
     ["(echo 'cd /tmp'; echo 'git log -1') | bash", 'may move the shell out of this checkout'],
@@ -2731,6 +2757,7 @@ blocked.push(
         'echo P | bash -euo pipefail',
         'echo P | bash +O extglob',
         'echo P | bash --rcfile rc',
+        'echo P | bash --init-file rc',
         'echo P | bash /dev/stdin',
         'echo P | bash -- /dev/fd/0',
         'echo P | bash /proc/self/fd/0',
@@ -3251,6 +3278,7 @@ test('a variable that reaches a command one step later is refused', () => {
         'export GIT_EXTERNAL_DIFF=./m; echo "$(git diff HEAD)"',
         'set -a; GIT_EXTERNAL_DIFF=./m; x="$(git diff)"',
         'export LD_PRELOAD=./x.so; echo "$(git diff)"',
+        'export GIT_EXTERNAL_DIFF=./m; echo "$(date)" "$(git diff)"',
         'export PATH=/tmp/p:$PATH; x=$(shellcheck a.sh)',
         // a function body, at the call
         'f() { git diff; }; export GIT_EXTERNAL_DIFF=./m; f',
@@ -3258,6 +3286,10 @@ test('a variable that reaches a command one step later is refused', () => {
         'f() ( git diff ); GIT_EXTERNAL_DIFF=./m f',
         'g() { git diff; }; f() { g; }; export GIT_EXTERNAL_DIFF=./m; f',
         'f() { echo "$(git diff)"; }; export GIT_EXTERNAL_DIFF=./m; f',
+        'f() { echo "$(date)" "$(git diff)"; }; export GIT_EXTERNAL_DIFF=./m; f',
+        'f() { git diff; }; time GIT_EXTERNAL_DIFF=./m f',
+        // a risky export in a called body holds after the call
+        'f() { export GIT_EDITOR=./m; }; export GIT_EDITOR=true; f; git commit --allow-empty',
         'f() { shellcheck a.sh; }; export PATH=/tmp/p:$PATH; f',
         // the text of a shell or eval started with the variable
         "env GIT_EXTERNAL_DIFF=./m bash -c 'git diff'",
@@ -3269,6 +3301,8 @@ test('a variable that reaches a command one step later is refused', () => {
         "GIT_PAGER=cat eval 'export GIT_EXTERNAL_DIFF=./m'; git diff",
         // a trap action, with what the whole line exports
         "trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=./m",
+        "trap 'echo bye' INT; trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=./m",
+        `export ${STUBBED}; trap './openaudible-autoupdate.sh' EXIT; export PATH=/usr/bin`,
         "trap 'node --test scripts/tests/' EXIT; export LD_PRELOAD=./x.so",
         "trap 'shellcheck a.sh' EXIT; export PATH=/tmp/p:$PATH",
         'trap f EXIT; f() { git diff; }; export GIT_EXTERNAL_DIFF=./m',
@@ -3287,6 +3321,8 @@ test('a variable that reaches a command one step later is refused', () => {
         // the next pass of a loop
         'time for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
         'time -p while true; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'time -- for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'select i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
         'for i in 1 2; do git diff; time for j in 1; do :; done; export GIT_EXTERNAL_DIFF=./m; done',
         'for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
         'while true; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done',
@@ -3309,6 +3345,10 @@ test('an export that does not reach the command, or is harmless, is not refused'
         // the command has run before the export
         'git diff; export GIT_EXTERNAL_DIFF=./m',
         'x="$(git diff)"; export GIT_EXTERNAL_DIFF=./m',
+        'x="$(git diff)"; export GIT_EXTERNAL_DIFF=./m; echo done',
+        'export GIT_EXTERNAL_DIFF=./m A="$(git diff)"',
+        `export GIT_PAGER=cat; bash -c 'x="$(git diff)"; export GIT_EXTERNAL_DIFF=./m'`,
+        'git diff; for i in 1 2; do export GIT_EXTERNAL_DIFF=./m; done',
         'f() { git diff; }; f; export GIT_EXTERNAL_DIFF=./m',
         // a later cd is not held against an earlier substitution
         'export GIT_PAGER=cat; x="$(git log -1)"; cd /tmp',
@@ -3316,6 +3356,10 @@ test('an export that does not reach the command, or is harmless, is not refused'
         'export GIT_PAGER=cat; x="$(git log -1)"',
         "GIT_PAGER=cat bash -c 'git log -1'",
         'f() { git log -1; }; export GIT_PAGER=cat; f',
+        'f() { git log -1; }; GIT_PAGER=cat f',
+        'export GIT_PAGER=cat; GIT_PAGER=cat eval true; git log -1',
+        // after the function's name it is an argument, not a variable
+        'f() { git diff; }; f GIT_EXTERNAL_DIFF=./m',
         'export LC_ALL=C; echo "$(git diff --stat)"',
         "trap 'git log -1' EXIT; export FOO=1",
         // only exports are added to a trap action, not a later directory change
