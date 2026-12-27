@@ -223,6 +223,13 @@ Rules that never bend, whatever the task says:
     follow, and `$(...)` or backticks in an unquoted body are checked. A body
     with a quoted delimiter (`<<'EOF'`) is data unless a shell reads it as its
     script.
+  - A variable that takes effect one step later. A command is checked with what
+    is exported when it runs, not only when it is written: in a `$(...)` after
+    the export, in a shell function called after it or with the variable in
+    front of the call (`GIT_EXTERNAL_DIFF=x f`), in the text of a shell or
+    `eval` started with the variable (`env GIT_EXTERNAL_DIFF=x bash -c 'git
+    diff'`), and in a `trap` action. An export after the command has run is
+    not held against it, except for a `trap` action, which runs later.
   - Text fed to a shell. A shell with no script and no `-c` runs what it reads on
     stdin, so the text the command line itself puts there is checked as if it
     were typed: what `echo` or `printf` prints into it
