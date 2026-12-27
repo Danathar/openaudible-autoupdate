@@ -222,3 +222,35 @@ test('every hand-typed shellcheck pin in the workflows is matched, with its chec
     }
     assert.ok(pins > 0, 'expected at least one pin');
 });
+
+test('every Stryker version in the workflows and docs/quality.md is tracked', () => {
+    const manager = (config.customManagers ?? []).find(
+        (m) => m.depNameTemplate === '@stryker-mutator/core',
+    );
+    assert.ok(manager, 'a custom manager must track @stryker-mutator/core');
+    assert.equal(manager.datasourceTemplate, 'npm');
+    const files = manager.managerFilePatterns.map(
+        (p) => new RegExp(p.slice(1, -1)),
+    );
+    const workflows = fs
+        .readdirSync(path.join(repoRoot, '.github', 'workflows'))
+        .map((name) => `.github/workflows/${name}`);
+    let pins = 0;
+    for (const file of [...workflows, 'docs/quality.md']) {
+        const text = fs.readFileSync(path.join(repoRoot, file), 'utf8');
+        // Any version written next to the package name, with "@" or in prose.
+        const found =
+            text.match(/@stryker-mutator\/core(?:@|`? )v?\d/g)?.length ?? 0;
+        if (!found) continue;
+        assert.ok(
+            files.some((f) => f.test(file)),
+            `${file} is outside managerFilePatterns`,
+        );
+        const matched = manager.matchStrings.flatMap((s) => [
+            ...text.matchAll(new RegExp(s, 'g')),
+        ]);
+        assert.equal(matched.length, found, `unmatched version in ${file}`);
+        pins += found;
+    }
+    assert.equal(pins, 3, 'one workflow pin and two mentions in the docs');
+});
