@@ -167,8 +167,9 @@
 //   - the same variables, and the ones git reads, reaching a command that is
 //     written elsewhere than it runs: in a `$(...)` after the export, in the
 //     body of a function called after it (or with the variable in front of the
-//     call), in the text of a shell or `eval` started with the variable, and in
-//     a `trap` action, which runs with what the whole line exports.
+//     call), in the text of a shell or `eval` started with the variable, in a
+//     `trap` action, which runs with what the whole line exports, and on the
+//     next pass of a loop whose body exports it.
 //   - shellcheck, `bash -n` or `node --test` after PATH was changed, and bats
 //     too unless the first PATH entry is a stubs directory (see below).
 //   - `set -a` / `set -o allexport` (also inside an option cluster such as
@@ -2844,6 +2845,48 @@ function hasExports(state) {
     return state.pathChanged === true || Object.keys(state.exportedEnv ?? {}).length > 0;
 }
 
+/** A copy of `state`, inherited values included: a later `cd` or export must not show in it. */
+function copyState(state) {
+    const copy = { exportedEnv: { ...state.exportedEnv } };
+    for (const key in state) if (key !== 'exportedEnv') copy[key] = state[key];
+    return copy;
+}
+
+/**
+ * The state for reading again a command that runs after `final` was reached: the
+ * state it was first read with, plus what is exported by then. A later `cd` is
+ * left out: it is not an export.
+ */
+function withLaterExports(at, final) {
+    return Object.assign(copyState(at), {
+        exportedEnv: { ...at.exportedEnv, ...final.exportedEnv },
+        pathChanged: at.pathChanged || final.pathChanged,
+        exportedPath: final.exportedPath ?? at.exportedPath,
+        exportedGhRepo: final.exportedGhRepo,
+    });
+}
+
+/** A refusal for the commands of a text read again in `state` (a function body, a loop pass), or null. */
+function rerunRefusal(segments, state, calls) {
+    for (const segment of segments) {
+        spend();
+        const r = checkSegment(segment, state) ?? calledBodyRefusal(segment, state, calls);
+        if (r) return r;
+        for (const sub of extractSubstitutions(segment.join(' '))) {
+            const inSub = checkCommand(sub, Object.create(state));
+            if (inSub) return inSub;
+        }
+    }
+    return null;
+}
+
+/** True when the segment opens a loop, which `done` closes. */
+function opensLoop(words) {
+    let k = 0;
+    while (k < words.length && KEYWORDS.has(words[k]) && words[k] !== 'while' && words[k] !== 'until') k++;
+    return ['for', 'select', 'while', 'until'].includes(words[k]);
+}
+
 /**
  * A refusal for a call of a shell function whose body runs a checked command
  * with what is exported at the call, or null. The body was read where it is
@@ -2868,16 +2911,8 @@ function calledBodyRefusal(words, state, calls = new Set()) {
     const inner = startedWith(inlineEnv, state);
     if (!hasExports(inner)) return null;
     for (const body of bodies) {
-        const within = new Set([...calls, body]);
-        for (const segment of body.segments ?? tokenize(body.text)) {
-            spend();
-            const r = checkSegment(segment, inner) ?? calledBodyRefusal(segment, inner, within);
-            if (r) return r;
-            for (const sub of extractSubstitutions(segment.join(' '))) {
-                const inSub = checkCommand(sub, Object.create(inner));
-                if (inSub) return inSub;
-            }
-        }
+        const r = rerunRefusal(body.segments ?? tokenize(body.text), inner, new Set([...calls, body]));
+        if (r) return r;
     }
     return null;
 }
@@ -3705,17 +3740,24 @@ function checkSegment(words, state) {
     // the text changed is carried back to this shell's state. A PATH change
     // seen there is kept too, even one written before eval (`PATH=x eval ...`):
     // in POSIX mode that assignment outlives eval, and keeping it only refuses more.
-    // The same goes for a recorded variable in front of eval.
+    // A recorded variable in front of eval is kept the same way when nothing was
+    // exported under its name before. When something was, bash puts that value
+    // back after eval, whatever the text did with the name:
+    // `export GIT_PAGER=x; GIT_PAGER=cat eval true; git log` still runs x.
     if (cmd === 'eval') {
+        const restored = Object.keys(inlineEnv)
+            .filter((name) => Object.hasOwn(state.exportedEnv ?? {}, name))
+            .map((name) => [name, state.exportedEnv[name]]);
         const inner = nested();
         const startExportedPath = inner.exportedPath;
         const r = checkCommand(args.join(' '), inner);
         if (r) return r;
-        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport']) {
+        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport', 'traps']) {
             if (Object.hasOwn(inner, key)) state[key] = inner[key];
         }
         if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
         if (inner.pathChanged) state.pathChanged = true;
+        for (const [name, value] of restored) state.exportedEnv[name] = value;
         return null;
     }
     if (DNF.has(cmd)) return checkDnf(cmd, args);
@@ -3755,6 +3797,8 @@ function checkSegment(words, state) {
         if (action !== undefined) {
             const r = checkCommand(action, nested());
             if (r) return r;
+            // It runs later: checkCommand() reads it again with what is exported by then.
+            state.traps = [...(state.traps ?? []), { action, at: copyState(nested()) }];
         }
     }
     if (CONTAINER_ENGINES.has(cmd)) {
@@ -3924,26 +3968,36 @@ export function checkCommand(command, state = {}) {
             }
         }
     }
-    // A copy, inherited values included: a later `cd` or export on the line must not show in it.
-    const start = { exportedEnv: { ...state.exportedEnv } };
-    for (const key in state) if (key !== 'exportedEnv') start[key] = state[key];
+    const start = copyState(state);
+    const trapsBefore = state.traps?.length ?? 0;
+    // The loops still open: where each starts, and the state it started with.
+    const loops = [];
     const inputs = numberedInputTargets(command);
     const segments = tokenize(command);
     markPipedGroups(command, segments);
-    for (const words of segments) {
+    for (const [i, words] of segments.entries()) {
         if (inputs !== null) words.inputs = inputs;
+        if (opensLoop(words)) loops.push({ from: i, at: copyState(state) });
         const r = checkSegment(words, state) ?? calledBodyRefusal(words, state);
         if (r) return r;
+        // The next pass runs the loop's commands with what this one exported:
+        // `for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=x; done`.
+        if (words[0] === 'done' && loops.length) {
+            const { from, at } = loops.pop();
+            if (hasExports(state)) {
+                const again = rerunRefusal(segments.slice(from, i), withLaterExports(at, state));
+                if (again) return again;
+            }
+        }
     }
     if (hasExports(state)) {
         const inSubstitution = substitutionExportRefusal(command, start);
         if (inSubstitution) return inSubstitution;
         // A trap action runs later, with what the line has exported by then:
-        // `trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=x`.
-        for (const words of segments) {
-            const rest = commandWords(words);
-            const action = rest[0] === 'trap' ? trapAction(rest.slice(1)) : undefined;
-            const r = action === undefined ? null : checkCommand(action, Object.create(state));
+        // `trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=x`, also one set by
+        // the text of an eval.
+        for (const { action, at } of (state.traps ?? []).slice(trapsBefore)) {
+            const r = checkCommand(action, withLaterExports(at, state));
             if (r) return r;
         }
     }

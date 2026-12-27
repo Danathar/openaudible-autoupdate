@@ -3272,6 +3272,19 @@ test('a variable that reaches a command one step later is refused', () => {
         "trap 'node --test scripts/tests/' EXIT; export LD_PRELOAD=./x.so",
         "trap 'shellcheck a.sh' EXIT; export PATH=/tmp/p:$PATH",
         'trap f EXIT; f() { git diff; }; export GIT_EXTERNAL_DIFF=./m',
+        // a trap set by the text of an eval outlives it
+        `eval "trap 'git diff' EXIT"; export GIT_EXTERNAL_DIFF=./m`,
+        `builtin trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=./m`,
+        // bash puts the exported value back after eval
+        'export GIT_PAGER=./m; GIT_PAGER=cat eval true; git log -1',
+        'export GIT_EDITOR=./m; GIT_EDITOR=true eval :; git commit --amend',
+        "export GIT_PAGER=./m; GIT_PAGER=cat eval 'export GIT_PAGER=cat'; git log -1",
+        // the next pass of a loop
+        'for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        'while true; do git diff HEAD; export GIT_EXTERNAL_DIFF=./m; done',
+        'until false; do echo "$(git diff)"; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do for j in 1; do git diff; done; export GIT_EXTERNAL_DIFF=./m; done',
+        'f() { git diff; }; for i in 1 2; do f; export GIT_EXTERNAL_DIFF=./m; done',
     ]) {
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);
@@ -3292,6 +3305,12 @@ test('an export that does not reach the command, or is harmless, is not refused'
         'f() { git log -1; }; export GIT_PAGER=cat; f',
         'export LC_ALL=C; echo "$(git diff --stat)"',
         "trap 'git log -1' EXIT; export FOO=1",
+        // only exports are added to a trap action, not a later directory change
+        "trap 'git status' EXIT; export GIT_PAGER=cat; cd scripts",
+        // a loop that exports nothing risky, or only after it has ended
+        'for i in 1 2; do git log -1; export GIT_PAGER=cat; done',
+        'for i in 1 2; do git diff; done; export GIT_EXTERNAL_DIFF=./m',
+        'for i in 1 2; do git status; cd scripts; export GIT_PAGER=cat; done',
         // no checked command where the variable reaches
         'f() { echo hi; }; export GIT_EXTERNAL_DIFF=./m; f',
         `trap 'rm -f "$t"' EXIT; export GIT_EXTERNAL_DIFF=./m; echo "$(date)"`,
