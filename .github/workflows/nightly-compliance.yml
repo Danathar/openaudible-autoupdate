@@ -103,22 +103,32 @@ jobs:
             echo "::error::.github/auto-qa-tuning.json nightly.manifest_url/platform_key ($url, $key) differ from the defaults in openaudible-autoupdate.sh ($script_url, $script_key)"
             exit 1
           fi
-          curl -fsSL --retry 3 --retry-delay 5 --max-time 60 "$url" -o manifest.json
+          curl -fsSL --proto =https --proto-redir =https --retry 3 --retry-delay 5 --max-time 60 "$url" -o manifest.json
           rc=0
-          check() { # <label> <jq filter> <regex the value must match>
-            local value
+          check() { # args: label, jq filter, the variable the script checks, then an optional extra regex
+            local value rule pattern
             value=$(jq -r "$2 // empty" manifest.json 2>/dev/null || true)
-            if [[ "$value" =~ $3 ]]; then
-              echo "ok   $1 = $value"
-            else
-              echo "FAIL $1: got '${value}', expected to match $3"
+            # The updater's own rule for this value, read from the script so the
+            # two cannot drift apart.
+            rule=$(sed -n "s/^if ! \[\[ \"\$$3\" =~ \(.*\) \]\]; then\$/\1/p" openaudible-autoupdate.sh)
+            if [ -z "$rule" ]; then
+              echo "::error::openaudible-autoupdate.sh has no check on \$$3 that this job can read"
               rc=1
+              return
             fi
+            for pattern in "$rule" "${4:-$rule}"; do
+              if ! [[ "$value" =~ $pattern ]]; then
+                echo "FAIL $1: got '${value}', expected to match $pattern"
+                rc=1
+                return
+              fi
+            done
+            echo "ok   $1 = $value"
           }
-          check 'version' '.version | strings' '^[0-9]+(\.[0-9]+)*$'
-          check 'download_dir' '.download_dir | strings' '^https://.+/$'
-          check "platforms.$key.file" ".platforms[\"$key\"].file | strings" '\.rpm$'
-          check "platforms.$key.sha256" ".platforms[\"$key\"].sha256 | strings" '^[0-9a-f]{64}$'
+          check 'version' '.version | strings' latest_version '^[0-9]+(\.[0-9]+)*$'
+          check 'download_dir' '.download_dir | strings' download_dir '^https://.+/$'
+          check "platforms.$key.file" ".platforms[\"$key\"].file | strings" file_name
+          check "platforms.$key.sha256" ".platforms[\"$key\"].sha256 | strings" expected_sha256
           exit "$rc"
 
   check-policies-corpus:
