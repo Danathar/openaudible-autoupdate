@@ -217,6 +217,13 @@ Rules that never bend, whatever the task says:
     (`bwrap --ro-bind / / shellcheck openaudible-autoupdate.sh`). A command
     name is read as bash would read it (`{git,}`, `/usr/bin/g?t`, the extglob form `g@(i)t`), and `$'...'`
     escapes are decoded in names, options and command strings.
+  - A command handed to git to run. The command in `git rebase -x` (`--exec`),
+    `git bisect run`, `git submodule foreach`, `git difftool -x` (`--extcmd`)
+    and the `git filter-branch` filter options is checked as though it were
+    given to `sh -c`, with git's abbreviated and attached option spellings
+    read too. `git rebase -x "sudo ls" main` is refused, and
+    `git rebase -x "bats tests/unit" main` is not. The hook keeps these forms
+    in one table, `GIT_COMMAND_RUNNERS`.
   - Commands tucked after a comment or a here-document. A quote, apostrophe or
     backslash in a comment does not hide the lines after it. In a
     here-document, an apostrophe in the body does not hide the commands that

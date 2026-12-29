@@ -182,6 +182,11 @@
 //   - --upload-pack (and its abbreviations such as --upl), --exec and
 //     clone/ls-remote -u on git fetch|pull|clone|ls-remote|archive, which run
 //     the program they name.
+//   - a refused command that git is asked to run: `git rebase -x CMD` (--exec),
+//     `git bisect run CMD`, `git submodule foreach CMD`, `git difftool -x CMD`
+//     (--extcmd) and the `git filter-branch --*-filter CMD` options. CMD is
+//     checked as `sh -c CMD` is, so `git rebase -x "bats tests/unit" main` still
+//     runs. The forms are listed in GIT_COMMAND_RUNNERS (#358).
 //   - git, node, a shell, shellcheck or bats run through xargs: xargs appends
 //     words read at run time (`printf '%s\n' --output=FILE | xargs git log`,
 //     `echo ~/.pypirc | xargs shellcheck`), so none of the argument checks here
@@ -1082,6 +1087,69 @@ function diffOperandOutside(rest) {
 
 // git's global options whose value is the next word.
 const GIT_OPTIONS_WITH_VALUE = ['-C', '-c', '--namespace', '--config-env', '--attr-source'];
+
+// The git subcommands that run a command they are given, and where it stands.
+// `options` are the long options whose value is the command, and `letter` is the
+// short form of the first. `valueLetters` are the short options that take the
+// rest of their word as a value, so the `x` in `git rebase -sfix` is no -x. With
+// `verb`, every word after that verb is the command. filter-branch's
+// --subdirectory-filter is not listed: its value is a directory.
+export const GIT_COMMAND_RUNNERS = {
+    rebase: { options: ['--exec'], letter: 'x', valueLetters: 'sXCSr' },
+    difftool: { options: ['--extcmd'], letter: 'x', valueLetters: 'tSGOUlMCBX' },
+    'filter-branch': {
+        options: [
+            '--setup', '--env-filter', '--tree-filter', '--index-filter', '--parent-filter', '--msg-filter',
+            '--commit-filter', '--tag-name-filter',
+        ],
+    },
+    bisect: { verb: 'run' },
+    submodule: { verb: 'foreach' },
+};
+
+/**
+ * The shell text of each command these git arguments ask git to run (see
+ * GIT_COMMAND_RUNNERS), or an empty list. A long option counts in any
+ * abbreviation, since git accepts those, and a short one also inside a cluster
+ * (`-ix CMD`) or with its value attached (`-xCMD`). After a verb the first word
+ * is read as shell text and the later ones as its arguments, as
+ * `git submodule foreach` runs them, so a `;` inside an argument starts no command.
+ */
+function commandsGitRuns(args) {
+    let i = 0;
+    while (i < args.length && args[i].startsWith('-')) i += GIT_OPTIONS_WITH_VALUE.includes(args[i]) ? 2 : 1;
+    const sub = args[i];
+    if (sub === undefined || !Object.hasOwn(GIT_COMMAND_RUNNERS, sub)) return [];
+    const { verb, options, letter, valueLetters } = GIT_COMMAND_RUNNERS[sub];
+    const rest = args.slice(i + 1);
+    if (verb !== undefined) {
+        const at = rest.findIndex((a) => !a.startsWith('-'));
+        if (rest[at] !== verb) return [];
+        // The verb's own options, such as --recursive, come before the command.
+        const from = rest.findIndex((a, k) => k > at && !a.startsWith('-'));
+        if (from === -1) return [];
+        const quoted = rest.slice(from + 1).map((a) => `'${a.replaceAll("'", "'\\''")}'`);
+        return [[rest[from], ...quoted].join(' ')];
+    }
+    const commands = [];
+    for (let k = 0; k < rest.length && rest[k] !== '--'; k++) {
+        spend();
+        const a = rest[k];
+        let attached;
+        if (a.startsWith('--')) {
+            const eq = a.indexOf('=');
+            const name = eq === -1 ? a : a.slice(0, eq);
+            if (!options.some((option) => option.startsWith(name))) continue;
+            attached = eq === -1 ? '' : a.slice(eq + 1);
+        } else {
+            const at = letter !== undefined && a.startsWith('-') ? a.indexOf(letter) : -1;
+            if (at === -1 || [...a.slice(1, at)].some((c) => valueLetters.includes(c))) continue;
+            attached = a.slice(at + 1);
+        }
+        commands.push(attached || (rest[++k] ?? ''));
+    }
+    return commands;
+}
 
 function checkGit(args, inlineEnv = {}, exported = {}) {
     // Walk global options to find the subcommand, vetting `-c key=value`.
@@ -3588,6 +3656,17 @@ function checkSegment(words, state) {
         if (state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k))) return blockGitPath('PATH=... git');
         const refusal = checkGit(args, inlineEnv, state.exportedEnv ?? {});
         if (refusal) return refusal;
+        // `git rebase -x CMD`, `git bisect run CMD`, ...: git hands CMD to `sh -c`,
+        // so it is checked as that shell's text; see GIT_COMMAND_RUNNERS.
+        for (const text of commandsGitRuns(args)) {
+            const r = checkSegment(['sh', '-c', text], nested());
+            if (r) {
+                return {
+                    ...r,
+                    reason: `git is asked to run \`${text}\`, so it is checked as though it stood alone. ${r.reason}`,
+                };
+            }
+        }
         // `git log --stdin <.env` quotes each line it cannot read as a revision
         // (`fatal: bad revision 'TOKEN=...'`), so no git reads a secret file on stdin.
         // With --stdin a word bash expands (`< $F`) is refused as well.

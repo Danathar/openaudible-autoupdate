@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assignedNames, checkCommand } from '../guard-bash.mjs';
+import { assignedNames, checkCommand, GIT_COMMAND_RUNNERS } from '../guard-bash.mjs';
 import { closeParen, startBudget } from '../shell-reader.mjs';
 
 const HOOK = fileURLToPath(new URL('../guard-bash.mjs', import.meta.url));
@@ -3373,6 +3373,114 @@ test('an export that does not reach the command, or is harmless, is not refused'
         `trap 'rm -f "$t"' EXIT; export GIT_EXTERNAL_DIFF=./m; echo "$(date)"`,
         // a function that calls itself ends
         'f() { f; }; export GIT_PAGER=cat; f',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+    }
+});
+
+// Every spelling of `git SUB ...` that hands git the command CMD, for one row of the table (#358).
+function gitRunSpellings(sub, { verb, options = [], letter }, command) {
+    if (verb !== undefined) {
+        return [`${sub} ${verb} ${command}`, `${sub} ${verb} "${command}"`, `${sub} -q ${verb} --recursive ${command}`];
+    }
+    const spellings = options.flatMap((option) => [
+        `${sub} ${option} "${command}"`,
+        `${sub} ${option}="${command}"`,
+        `${sub} ${option.slice(0, -1)} "${command}"`,
+        `${sub} ${option.slice(0, -1)}="${command}"`,
+        `${sub} main ${option} "${command}"`,
+    ]);
+    if (letter !== undefined) {
+        for (const flag of [`-${letter} `, `-${letter}`, `-i${letter} `, `-i${letter}`]) spellings.push(`${sub} ${flag}"${command}" main`);
+    }
+    return spellings;
+}
+
+test('a refused command is refused when git is asked to run it, in every form in the table (#358)', () => {
+    // Named here too, so a row or an option dropped from the table fails.
+    assert.deepEqual(
+        Object.entries(GIT_COMMAND_RUNNERS).map(([sub, { verb, options }]) => [sub, verb ?? options]),
+        [
+            ['rebase', ['--exec']],
+            ['difftool', ['--extcmd']],
+            ['filter-branch', [
+                '--setup', '--env-filter', '--tree-filter', '--index-filter', '--parent-filter', '--msg-filter',
+                '--commit-filter', '--tag-name-filter',
+            ]],
+            ['bisect', 'run'],
+            ['submodule', 'foreach'],
+        ]
+    );
+    startBudget(60000);
+    for (const [sub, row] of Object.entries(GIT_COMMAND_RUNNERS)) {
+        for (const [command, fragment] of [
+            ['sudo ls', 'privilege escalation'],
+            ['./openaudible-autoupdate.sh', 'would execute openaudible-autoupdate.sh'],
+            ['git push -f origin main', 'force push'],
+        ]) {
+            for (const spelling of gitRunSpellings(sub, row, command)) {
+                const r = checkCommand(`git ${spelling}`);
+                assert.ok(r?.reason.includes(fragment), `git ${spelling}: ${r?.reason}`);
+                assert.match(r.reason, /git is asked to run/);
+            }
+        }
+        for (const spelling of gitRunSpellings(sub, row, 'bats tests/unit')) {
+            const r = checkCommand(`git ${spelling}`);
+            assert.equal(r, null, `git ${spelling}: ${r?.reason}`);
+        }
+    }
+});
+
+test('the hook refuses a command git is asked to run (#358)', () => {
+    for (const command of [
+        'git rebase --exec "sudo dnf upgrade -y" main',
+        'git rebase -x "bash openaudible-autoupdate.sh" main',
+        'git rebase -x "gh pr merge 1" main',
+        'git rebase -x "make test" -x "sudo ls" main',
+        'git rebase -x "make test && sudo ls" main',
+        'git bisect run sh -c "sudo ls"',
+        'git difftool -y -x "sudo ls"',
+        // the first word is shell text, the later ones its arguments
+        'git submodule foreach "cd sub; sudo" ls',
+        // behind git's own options, a wrapper or another git
+        'git -c color.ui=false rebase -x "sudo ls" main',
+        'timeout 60 git bisect run sudo ls',
+        'git rebase -x "git bisect run sudo ls" main',
+        // the command starts with what the line exported
+        'export BATS_FORMATTER=/tmp/x; git rebase -x "bats tests/unit" main',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+        assert.match(r.stderr, /git is asked to run/, command);
+    }
+});
+
+test('ordinary uses of the git commands that can run a command are not refused (#358)', () => {
+    for (const command of [
+        'git rebase -x "bats tests/unit" main',
+        'git rebase -x "make test" --onto main topic',
+        'git bisect run bats tests/unit',
+        'git bisect run sh -c "make && bats tests/unit"',
+        'export GH_REPO=Danathar/openaudible-autoupdate; git rebase -x "gh pr comment 1" main',
+        'git bisect start',
+        'git bisect run',
+        'git rebase -x',
+        'git submodule update --init --recursive',
+        'git submodule foreach --recursive',
+        'git submodule foreach --recursive git status',
+        'git difftool -y -x "diff -u" HEAD~1',
+        "git filter-branch --msg-filter 'sed s/a/b/' HEAD",
+        // no command: a directory, a branch, a path after --, the value of another short option
+        'git filter-branch --subdirectory-filter sudo HEAD',
+        'git rebase --onto main sudo',
+        'git difftool -y -- -x sudo',
+        'git rebase -sfix sudo',
+        'git difftool -Sfix sudo',
+        'git submodule add ./foreach sudo',
+        // an argument of the command is data
+        "git submodule foreach echo 'a; sudo ls'",
+        `git submodule foreach echo "it's; sudo ls"`,
     ]) {
         const r = run(command);
         assert.equal(r.status, 0, `${command}: ${r.stderr}`);
