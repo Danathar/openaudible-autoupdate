@@ -3486,3 +3486,89 @@ test('ordinary uses of the git commands that can run a command are not refused (
         assert.equal(r.status, 0, `${command}: ${r.stderr}`);
     }
 });
+
+// A command that is written before a change and runs after it (#362). Each
+// refused row was run against real git, or is a form of one that was.
+test('a change that reaches a command written before it is refused (#362)', () => {
+    for (const command of [
+        // a directory change: a function body, a trap action, the next pass of a loop
+        'f() { git diff -- a .env; }; cd /tmp; f',
+        'f() ( git diff -- a .env ); cd /tmp; f',
+        'f() { git diff -- a .env; }; cd /tmp; x="$(f)"',
+        'f() { git log -1; cd /tmp; }; f; f',
+        'f() { shellcheck a.sh; }; cd /tmp; f',
+        "eval 'cd /tmp'; f() { git status; }; f",
+        "trap 'git diff -- a .env' EXIT; cd /tmp",
+        "trap 'git status' EXIT; eval 'cd /tmp'",
+        'for i in 1 2; do git diff -- a .env; cd /tmp; done',
+        'for i in 1 2; do shellcheck a.sh; pushd /tmp; done',
+        // through a link the line makes
+        "trap 'git diff -- a .env' EXIT; ln -s / t; cd t",
+        'f() { git diff -- a .env; }; ln -s / t; cd t; f',
+        'for i in 1 2; do git diff -- a .env; ln -s / t; cd t; done',
+        // a loop whose body is in braces
+        'for i in 1 2; { git diff HEAD; export GIT_EXTERNAL_DIFF=./m; }',
+        'for i in 1 2; { git diff -- a .env; cd /tmp; }',
+        'for i in 1 2\n{ git diff\nexport GIT_EXTERNAL_DIFF=./m\n}',
+        'for ((i=0;i<2;i++)) { git diff; export GIT_EXTERNAL_DIFF=./m; }',
+        'select x in a b; { git diff; export GIT_EXTERNAL_DIFF=./m; }',
+        'for i in 1 2; { for j in 1; do git diff; done; export GIT_EXTERNAL_DIFF=./m; }',
+        'while true; do for j in 1; { echo; }; git diff; export GIT_EXTERNAL_DIFF=./m; done',
+        // a brace group in the condition of a while loop is not its body
+        'while true; { git diff; }; do export GIT_EXTERNAL_DIFF=./m; done',
+        // a variable in front of exit reaches an EXIT trap
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m builtin exit",
+        "trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m command exit",
+        "trap 'git diff HEAD' EXIT; HOME=/tmp/h exit",
+        "trap 'shellcheck a.sh' EXIT; PATH=/tmp/p:$PATH exit",
+        "f() { exit; }; trap 'git diff HEAD' EXIT; GIT_EXTERNAL_DIFF=./m f",
+        "trap 'git diff HEAD' EXIT; eval 'GIT_EXTERNAL_DIFF=./m exit'",
+        // HOME in front of a shell or a function
+        "HOME=/tmp/h bash -c 'git log -1'",
+        'f() { git log -1; }; XDG_CONFIG_HOME=/tmp/h f',
+        // text that source reads from stdin
+        "source /dev/stdin <<< 'git log --output=x'",
+        "source -- /dev/stdin <<< 'git log --output=x'",
+        "echo 'git log --output=x' | . /dev/stdin",
+        "source /dev/fd/0 <<'EOF'\ngit log --output=x\nEOF",
+        "source /dev/stdin <<< 'export GIT_EXTERNAL_DIFF=./m'; git diff",
+        "source /dev/stdin <<< 'cd /tmp'; git status",
+        'source /dev/stdin < openaudible-autoupdate.sh',
+        'cat openaudible-autoupdate.sh | source /dev/stdin',
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 2, `${command}: ${r.stderr}`);
+    }
+});
+
+test('a harmless neighbour of a change that comes later is not refused (#362)', () => {
+    for (const command of [
+        // the move stays in the checkout
+        'f() { git log -1; }; cd tests; f',
+        "trap 'git status' EXIT; cd scripts",
+        `trap 'git status' EXIT; cd "$CLAUDE_PROJECT_DIR"`,
+        'for i in 1 2; do git log -1; cd docs; done',
+        // git runs before the function's own move
+        'f() { git log -1; cd /tmp; }; f',
+        // nothing checked runs after the move
+        "trap 'rm -f x' EXIT; cd /tmp",
+        'for i in 1 2; do ls; cd /tmp; done',
+        // a brace loop that changes nothing, or a change after it has ended
+        'for i in 1 2; { git log -1; }',
+        'for i in 1; { git diff; }; export GIT_EXTERNAL_DIFF=./m',
+        // exit without a risky variable, or with no trap to read it
+        "trap 'git status' EXIT; exit 1",
+        "trap 'git diff' EXIT; GIT_PAGER=cat exit",
+        'GIT_EXTERNAL_DIFF=./m exit',
+        "f() { echo; }; trap 'git diff' EXIT; GIT_EXTERNAL_DIFF=./m f",
+        "HOME=/tmp/h bash -c 'echo hi'",
+        "source /dev/stdin <<< 'git log -1'",
+        "echo 'echo hi' | source /dev/stdin",
+        // source reads the file it names, not stdin
+        "source tests/unit/helpers.bash <<< 'git log --output=x'",
+    ]) {
+        const r = run(command);
+        assert.equal(r.status, 0, `${command}: ${r.stderr}`);
+    }
+});
