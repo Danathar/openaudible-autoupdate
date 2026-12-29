@@ -3562,6 +3562,25 @@ test('a change that reaches a command written before it is refused (#362)', () =
         'f() { x=$(git diff -- a .env); }; cd /tmp; f',
         'f() ( x=$(git diff -- a .env) ); cd /tmp; f',
         'for i in 1 2; do x=$(git diff); export GIT_EXTERNAL_DIFF=./m; done',
+        // an apostrophe in double quotes, and a here-document with an unquoted delimiter
+        'for i in 1 2; do echo "it\'s $(git diff -- a .env)"; cd /tmp; done',
+        'f() { echo "it\'s $(git diff -- a .env)"; }; cd /tmp; f',
+        'f() ( echo "it\'s $(git diff -- a .env)" ); cd /tmp; f',
+        'for i in 1 2; do echo "it\'s $(git diff)"; export GIT_EXTERNAL_DIFF=./m; done',
+        'for i in 1 2; do cat <<EOF\n$(git diff -- a .env)\nEOF\ncd /tmp; done',
+        'for i in 1 2; do cat <<EOF\nit\'s $(git diff -- a .env)\nEOF\ncd /tmp; done',
+        'f() { cat <<EOF\n$(git diff -- a .env)\nEOF\n}; cd /tmp; f',
+        // a while condition and a for loop without a word list run again
+        'while x=$(git diff -- a .env); do cd /tmp; done',
+        'for i do git diff -- a .env; cd /tmp; done',
+        // a group, checker or substitution that reaches a function sourced text defined
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; { f; } >.env",
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; (f) >.env",
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; if true; then f; fi >.env",
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; for i in 1; do f; done >.env",
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; g() { f; }; g >.env",
+        "source /dev/stdin <<< 'f() { shellcheck a.sh; }'; f >x",
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; x=$(f >.env)",
     ]) {
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);
@@ -3599,6 +3618,15 @@ test('a harmless neighbour of a change that comes later is not refused (#362)', 
         "HOME=/tmp/h bash -c 'echo hi'",
         "source /dev/stdin <<< 'git log -1'",
         "echo 'echo hi' | source /dev/stdin",
+        // a word list is expanded once, before the body moves
+        'for f in $(git ls-files); do (cd "$(dirname "$f")" && ls); done',
+        'for f in $(git ls-files); { cd /tmp; }',
+        'select f in $(git ls-files); do cd /tmp; done',
+        // a quoted delimiter or single quotes make the text data
+        "for i in 1 2; do cat <<'EOF'\n$(git diff -- a .env)\nEOF\ncd /tmp; done",
+        `for i in 1 2; do echo "it's fine $(date)"; cd /tmp; done`,
+        "source /dev/stdin <<< 'f() { git log -1; }'; { f; }",
+        "source /dev/stdin <<< 'f() { git log -1; }'; x=$(f 2>/dev/null)",
         // source reads the file it names, not stdin
         "source tests/unit/helpers.bash <<< 'git log --output=x'",
     ]) {
