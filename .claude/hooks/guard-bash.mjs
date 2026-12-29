@@ -168,8 +168,10 @@
 //     written elsewhere than it runs: in a `$(...)` after the export, in the
 //     body of a function called after it (or with the variable in front of the
 //     call), in the text of a shell or `eval` started with the variable, in a
-//     `trap` action, which runs with what the whole line exports, and on the
-//     next pass of a loop whose body exports it.
+//     `trap` action, which runs with what the whole line exports and with a
+//     variable in front of `exit`, and on the next pass of a loop whose body
+//     exports it. A directory change that leaves the checkout reaches a
+//     function body, a `trap` action and the next pass of a loop the same way.
 //   - shellcheck, `bash -n` or `node --test` after PATH was changed, and bats
 //     too unless the first PATH entry is a stubs directory (see below).
 //   - `set -a` / `set -o allexport` (also inside an option cluster such as
@@ -202,7 +204,7 @@
 //   Updater and host-modifying commands
 //   - Executing openaudible-autoupdate.sh (or the installed
 //     `openaudible-autoupdate` name): directly, via bash/sh/zsh/dash/ksh/fish/...,
-//     source,
+//     source, `source /dev/stdin <openaudible-autoupdate.sh`,
 //     `.`, env/timeout/xargs/other wrappers, systemd-run, flatpak-spawn, bwrap
 //     (any word naming the updater behind these three counts, so
 //     `bwrap --ro-bind / / shellcheck openaudible-autoupdate.sh` is refused), or
@@ -2038,6 +2040,52 @@ function bodySegments(segments) {
 }
 
 /**
+ * `text` with every unquoted substitution put in double quotes. tokenize()
+ * keeps no text for an unquoted one (`x=$(git diff)` reads as `x=$()`), and
+ * does keep it for a quoted one, so a body read again later still has it.
+ */
+function quoteSubstitutions(text) {
+    let out = '';
+    let copied = 0;
+    walkExpanded(text, (t, i, inDouble) => {
+        if (inDouble || t !== text) return undefined;
+        let end;
+        if ('$<>'.includes(t[i]) && t[i + 1] === '(') end = closeParen(t, i + 2);
+        else if (t[i] === '`') end = (t.indexOf('`', i + 1) + 1) || t.length;
+        else return undefined;
+        out += `${t.slice(copied, i)}"${t.slice(i, end)}"`;
+        copied = end;
+        return end;
+    });
+    return out + text.slice(copied);
+}
+
+/**
+ * The substitutions written in the words and redirections of `segments`, as
+ * tokenize(quoteSubstitutions(...)) reads them. Each word is read alone too: an
+ * apostrophe in one would otherwise hide the next. A word has lost its double
+ * quotes and a here-document body is not a word, so those `source`, the text
+ * the segments come from, expands are also looked for in them: `"it's $(x)"`,
+ * and a body whose delimiter is unquoted. They are matched with their
+ * delimiters, so the same words written as plain text are not a substitution,
+ * and without quotes and backslashes, which a word has lost and `source` has not.
+ */
+function segmentSubstitutions(segments, source = '') {
+    const texts = segments.flatMap((words) =>
+        [words.join(' '), ...words, ...(words.outs ?? []), words.stdinFrom, words.hereString].filter(Boolean));
+    const found = new Set(texts.flatMap(extractSubstitutions));
+    const all = [...texts, ...segments.map((words) => words.heredocBody).filter(Boolean)];
+    const unquoted = (text) => text.replace(/["'\\]/g, '');
+    const bare = all.map(unquoted);
+    for (const sub of extractSubstitutions(source)) {
+        const inner = unquoted(sub);
+        const written = [`$(${inner})`, `\`${inner}\``, `<(${inner})`, `>(${inner})`];
+        if (bare.some((text) => written.some((form) => text.includes(form)))) found.add(sub);
+    }
+    return found;
+}
+
+/**
  * Every shell function defined in `text`, as { name, text } for a body in
  * parentheses or { name, segments } for one a reserved word opens. Quoted
  * text is data, so a definition inside quotes is not one, except in the text
@@ -2064,7 +2112,13 @@ function functionDefinitions(text, depth = 0) {
             const end = closeParen(t, start + 1);
             found.push({ name: head[1], text: t.slice(start + 1, Math.max(start + 1, end - 1)) });
         } else if (t[start] !== '(') {
-            found.push({ name: head[1], segments: bodySegments(tokenize(t.slice(start))) });
+            const body = t.slice(start);
+            found.push({
+                name: head[1],
+                segments: bodySegments(tokenize(body)),
+                source: body,
+                kept: bodySegments(tokenize(quoteSubstitutions(body))),
+            });
         }
         // Carry on inside the body, so a definition nested in it is found too.
         return start;
@@ -2898,19 +2952,67 @@ function isRecordedEnv(name) {
  */
 function startedWith(inlineEnv, state) {
     const recorded = Object.entries(inlineEnv).filter(([name]) => isRecordedEnv(name));
+    const home = Object.keys(inlineEnv).find((name) => CONFIG_HOME_ENV.test(name));
     return Object.assign(
         Object.create(state),
         {
             exportedPath: inlineEnv.PATH ?? state.exportedPath,
             pathChanged: state.pathChanged || Object.keys(inlineEnv).some((k) => PATH_ENV.test(k)),
         },
-        recorded.length ? { exportedEnv: { ...state.exportedEnv, ...Object.fromEntries(recorded) } } : {}
+        recorded.length ? { exportedEnv: { ...state.exportedEnv, ...Object.fromEntries(recorded) } } : {},
+        home !== undefined ? { homeSet: `${home}=${inlineEnv[home]}` } : {}
     );
 }
 
-/** True when a command run now would start with a recorded variable or a changed PATH. */
+/** True when a command run now would start with a recorded variable, a changed PATH or another HOME. */
 function hasExports(state) {
-    return state.pathChanged === true || Object.keys(state.exportedEnv ?? {}).length > 0;
+    return state.pathChanged === true || state.homeSet !== undefined || Object.keys(state.exportedEnv ?? {}).length > 0;
+}
+
+/** True when a command run now could be refused for what the line did before it: an export, or a move out of the checkout. */
+function reachesLater(state) {
+    return hasExports(state) || state.moves !== undefined;
+}
+
+// Words that stand where a command does and make, rename or remove no directory.
+const TREE_KEEPING_WORDS = new Set(['for', 'select', 'case', 'trap', 'exit', 'echo', 'printf', ':', 'true', 'false']);
+
+/**
+ * Record in `state` where the directory change `cmd args` leaves the checkout,
+ * for the commands that run after it though they are written before it.
+ * `state.changed` is too coarse for them: a loop or a trap sets it itself, and
+ * `trap 'git status' EXIT; cd scripts` would be refused. `treeChanged` is set
+ * only by a command that may have made the directory a later `cd` names.
+ */
+function noteMove(cmd, args, state) {
+    const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env, state.treeChanged === true);
+    if (moved !== null) state.moves = [...(state.moves ?? []), moved];
+    const keeps = ['cd', 'pushd', 'popd'].includes(cmd) || TREE_KEEPING_WORDS.has(cmd) || treeReader(cmd, args) ||
+        (state.functionDefinitions ?? []).some((d) => d.name === cmd);
+    if (!keeps) state.treeChanged = true;
+}
+
+/** The directory changes written in a function body, as directoryChangeLeaves() shows them. */
+function bodyMoves(segments) {
+    return segments
+        .map(commandWords)
+        .filter(([head = '']) => ['cd', 'pushd', 'popd'].includes(basename(head)))
+        .map(([head, ...args]) => [basename(head), ...args].join(' '));
+}
+
+/**
+ * The first directory change recorded in `state` that is not one of `own`, the
+ * body's, or undefined. A body is read where it is written, so its own `cd` is
+ * recorded before any call: `f() { git log; cd /tmp; }; f` runs git in the
+ * checkout, and `f() { git log; }; cd /tmp; f` does not.
+ */
+function movedOutsideBody(state, own) {
+    const left = [...own];
+    return (state.moves ?? []).find((moved) => {
+        const at = left.indexOf(moved);
+        if (at !== -1) left.splice(at, 1);
+        return at === -1;
+    });
 }
 
 /** A copy of `state`, inherited values included: a later `cd` or export must not show in it. */
@@ -2922,34 +3024,43 @@ function copyState(state) {
 
 /**
  * The state for reading again a command that runs after `final` was reached: the
- * state it was first read with, plus what is exported by then. A later `cd` is
- * left out: it is not an export.
+ * state it was first read with, plus what is exported by then and a directory
+ * change that left the checkout.
  */
-function withLaterExports(at, final) {
+function withLaterChanges(at, final) {
     return Object.assign(copyState(at), {
         exportedEnv: { ...at.exportedEnv, ...final.exportedEnv },
         pathChanged: at.pathChanged || final.pathChanged,
         exportedPath: final.exportedPath ?? at.exportedPath,
         exportedGhRepo: final.exportedGhRepo,
+        homeSet: at.homeSet ?? final.homeSet,
+        leftCheckout: at.leftCheckout ?? final.moves?.[0],
+        moves: final.moves,
+        // Bash looks a function up when it is called, so one defined later counts.
+        functionDefinitions: final.functionDefinitions,
+        gitFunctions: final.gitFunctions,
     });
 }
 
-/** A refusal for the commands of a text read again in `state` (a function body, a loop pass), or null. */
-function rerunRefusal(segments, state, calls) {
+/**
+ * A refusal for the commands of a text read again in `state` (a function body,
+ * a loop pass), or null. `kept` is the same text with its substitutions kept.
+ */
+function rerunRefusal(segments, kept, source, state, calls) {
     for (const segment of segments) {
         spend();
         const r = checkSegment(segment, state) ?? calledBodyRefusal(segment, state, calls);
         if (r) return r;
-        for (const sub of extractSubstitutions(segment.join(' '))) {
-            const inSub = checkCommand(sub, Object.create(state));
-            if (inSub) return inSub;
-        }
+    }
+    for (const sub of segmentSubstitutions(kept, source)) {
+        const inSub = checkCommand(sub, Object.create(state));
+        if (inSub) return inSub;
     }
     return null;
 }
 
-/** True when the segment opens a loop, which `done` closes. */
-function opensLoop(words) {
+/** The index of the reserved word that opens the segment's loop, or -1. */
+function loopWordIndex(words) {
     let k = 0;
     // `time` and its `-p` may stand before a loop: `time -p for i in 1 2; do ...; done`.
     while (k < words.length) {
@@ -2959,12 +3070,37 @@ function opensLoop(words) {
         } else if (KEYWORDS.has(words[k]) && words[k] !== 'while' && words[k] !== 'until') k++;
         else break;
     }
-    return ['for', 'select', 'while', 'until'].includes(words[k]);
+    return ['for', 'select', 'while', 'until'].includes(words[k]) ? k : -1;
+}
+
+/** True when the segment opens a loop, which `done` closes. */
+function opensLoop(words) {
+    return loopWordIndex(words) !== -1;
+}
+
+/** True when the segment is `for NAME in ...` or `select NAME in ...`, whose words are all the list. */
+function hasWordList(words) {
+    const k = loopWordIndex(words);
+    return (words[k] === 'for' || words[k] === 'select') && words[k + 2] === 'in';
+}
+
+/**
+ * The index of the segment that closes the loop opened at `from` when its body
+ * is in braces (`for i in 1 2; { ...; }`), or undefined when `done` closes it.
+ * Only `for` and `select` take such a body; after `while` a brace group is the condition.
+ */
+function braceLoopEnd(segments, from) {
+    // Only the opening word counts: `for` among the arguments of a `while` condition is plain text.
+    const opener = segments[from][loopWordIndex(segments[from])];
+    if (opener !== 'for' && opener !== 'select') return undefined;
+    const body = segments.findIndex((words, i) => i > from && (words[0] === 'do' || words[0] === '{'));
+    if (body === -1 || segments[body][0] === 'do') return undefined;
+    return body + bodySegments(segments.slice(body)).length - 1;
 }
 
 /**
  * A refusal for a call of a shell function whose body runs a checked command
- * with what is exported at the call, or null. The body was read where it is
+ * with what is exported at the call, or where a `cd` before it left the shell, or null. The body was read where it is
  * written, with only the exports before that, but
  * `f() { git diff; }; export GIT_EXTERNAL_DIFF=x; f` and
  * `GIT_EXTERNAL_DIFF=x f` run git with the variable set. `calls` holds the
@@ -2972,8 +3108,11 @@ function opensLoop(words) {
  */
 function calledBodyRefusal(words, state, calls = new Set()) {
     const head = commandWords(words)[0];
-    const bodies = (state.functionDefinitions ?? []).filter((d) => d.name === head && !calls.has(d));
-    if (!bodies.length) return null;
+    const named = (state.functionDefinitions ?? []).filter((d) => d.name === head && !calls.has(d));
+    if (!named.length) return null;
+    // An eval's text is parsed for definitions twice, from the line and as the text
+    // runs. Counted twice, its body's `cd` would also discount a real one.
+    const bodies = [...new Map(named.map((d) => [d.text ?? JSON.stringify([d.segments, d.kept]), d])).values()];
     const inlineEnv = {};
     for (const w of words) {
         if (!isAssignment(w)) {
@@ -2984,16 +3123,24 @@ function calledBodyRefusal(words, state, calls = new Set()) {
         inlineEnv[w.slice(0, eq)] = w.slice(eq + 1);
     }
     const inner = startedWith(inlineEnv, state);
-    if (!hasExports(inner)) return null;
+    const read = bodies.map((body) => body.segments ?? tokenize(body.text));
+    const own = read.flatMap(bodyMoves);
+    inner.leftCheckout = movedOutsideBody(state, own);
+    // The call makes the body's own moves, so a second call starts after them.
+    const made = own.filter((moved) => state.moves?.includes(moved));
+    if (made.length) state.moves = [...state.moves, ...made];
+    if (!hasExports(inner) && inner.leftCheckout === undefined) return null;
     // The body exports into its own copy: a call may run in a subshell or not at
     // all (`(f)`, `f | cat`, `false && f`), and `declare -x` in a function is
     // local, so a harmless value here must not hide a risky one exported before.
     const start = { ...inner.exportedEnv };
     inner.exportedEnv = { ...start };
-    for (const body of bodies) {
-        const r = rerunRefusal(body.segments ?? tokenize(body.text), inner, new Set([...calls, body]));
+    for (const [i, body] of bodies.entries()) {
+        const kept = body.kept ?? tokenize(quoteSubstitutions(body.text));
+        const r = rerunRefusal(read[i], kept, body.text ?? body.source, inner, new Set([...calls, body]));
         if (r) return r;
     }
+    if (Object.hasOwn(inner, 'exits')) state.exits = inner.exits;
     for (const [name, value] of Object.entries(inner.exportedEnv)) {
         if (Object.hasOwn(start, name) && start[name] === value) continue;
         if (!Object.hasOwn(state.exportedEnv ?? {}, name) || riskyEnv({ [name]: value }) !== undefined) {
@@ -3601,6 +3748,7 @@ function checkSegment(words, state) {
     const changedBefore = state.changed === true;
     const moved = directoryChangeLeaves(cmd, args, state.cdpath || 'CDPATH' in process.env, changedBefore);
     if (moved !== null && state.leftCheckout === undefined) state.leftCheckout = moved;
+    noteMove(cmd, args, state);
     // A command that is no directory change or plain git read may have made the
     // directory a later cd names, which the disk read there cannot see yet.
     if (!['cd', 'pushd', 'popd'].includes(cmd) && !treeReader(cmd, args)) state.changed = true;
@@ -3608,7 +3756,14 @@ function checkSegment(words, state) {
         const envRepo = inlineEnv.GH_REPO ?? state.exportedGhRepo ?? null;
         return checkGh(args, envRepo);
     }
+    // `GIT_EXTERNAL_DIFF=x exit` runs an EXIT trap with that variable; checkCommand() reads the action with it.
+    if (cmd === 'exit') {
+        const atExit = startedWith(inlineEnv, state);
+        if (hasExports(atExit)) state.exits = [...(state.exits ?? []), copyState(atExit)];
+    }
     if (cmd === 'git') {
+        // `HOME=x bash -c 'git log'`, `HOME=x f`: git reads its configuration from there.
+        if (state.homeSet !== undefined) return blockConfigHome(state.homeSet);
         if (state.leftCheckout !== undefined) {
             return block(
                 `Blocked: \`${state.leftCheckout}\` may move the shell out of this checkout before git runs, and every ` +
@@ -3720,8 +3875,61 @@ function checkSegment(words, state) {
             (args.includes('--test') ? approvedWriteRefusal(`${cmd} --test`, outs) : null);
     }
     if (mayNameScript(w[0])) return checkUpdaterRun(envPath, state, `Running ${w[0]}`);
+    // A refusal when the stdin this command runs as a program holds the updater
+    // (`cat openaudible-autoupdate.sh | bash`), else null.
+    const { piped, grouped } = pipeFeeders(words);
+    const stdinUpdaterRefusal = () => {
+        // `bash <<< "$(cat openaudible-autoupdate.sh)"`: the here-string expands to the updater.
+        const hereReads = hereString !== undefined && extractSubstitutions(hereString).some(readsUpdater);
+        const pipeReads = piped.some(segmentReadsUpdater) || grouped.some(segmentNamesUpdater);
+        return hereReads || (stdinFrom !== undefined && mayNameScript(stdinFrom)) || pipeReads
+            ? checkUpdaterRun(envPath, state, `\`${cmd}\` reading ${SCRIPT}.sh on stdin`)
+            : null;
+    };
+    // eval runs its text in this shell, not a subshell: a cd, pushd or export
+    // inside it holds for every later command, so `eval 'cd /tmp'; git diff
+    // -- x .env` runs git in /tmp as `cd /tmp; git diff -- x .env` does. What
+    // the text changed is carried back to this shell's state. A PATH change
+    // seen there is kept too, even one written before eval (`PATH=x eval ...`):
+    // in POSIX mode that assignment outlives eval, and keeping it only refuses more.
+    // A recorded variable in front of eval is kept the same way when nothing was
+    // exported under its name before. When something was, bash usually puts that
+    // value back after eval (`export GIT_PAGER=x; GIT_PAGER=cat eval true` leaves
+    // x), but not in POSIX mode, nor when the text unsets the name first or uses
+    // `declare -g`. So the earlier value comes back only when what eval leaves is
+    // harmless; a risky value left by eval is kept.
+    // `source /dev/stdin` runs the text it reads the same way.
+    const runHere = (text) => {
+        const restored = Object.keys(inlineEnv)
+            .filter((name) => Object.hasOwn(state.exportedEnv ?? {}, name))
+            .map((name) => [name, state.exportedEnv[name]]);
+        const inner = nested();
+        const startExportedPath = inner.exportedPath;
+        const r = checkCommand(text, inner);
+        if (r) return r;
+        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport', 'traps', 'moves', 'exits', 'functionDefinitions', 'gitFunctions']) {
+            if (Object.hasOwn(inner, key)) state[key] = inner[key];
+        }
+        if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
+        if (inner.pathChanged) state.pathChanged = true;
+        for (const [name, value] of restored) {
+            if (riskyEnv({ [name]: state.exportedEnv[name] }) === undefined) state.exportedEnv[name] = value;
+        }
+        return null;
+    };
     if (cmd === 'source' || cmd === '.') {
-        return args.some(mayNameScript) ? checkUpdaterRun(envPath, state, `Sourcing ${args.find(mayNameScript)}`) : null;
+        if (args.some(mayNameScript)) return checkUpdaterRun(envPath, state, `Sourcing ${args.find(mayNameScript)}`);
+        // `source /dev/stdin <<< 'git log --output=x'` runs that text here, as eval
+        // does. What a pipe feeds it runs in a subshell; reading it the same way
+        // only refuses more.
+        if (!STDIN_FILES.has(args[0] === '--' ? args[1] : args[0])) return null;
+        const updater = stdinUpdaterRefusal();
+        if (updater) return updater;
+        for (const text of fedTexts(words, [...piped, ...grouped])) {
+            const r = runHere(text);
+            if (r) return r;
+        }
+        return null;
     }
     // bats sources each file it is given to find its tests, so the file's
     // top-level code runs: `bats openaudible-autoupdate.sh` runs the updater
@@ -3815,14 +4023,8 @@ function checkSegment(words, state) {
         // No script operand: the shell reads its program from stdin
         // (`cat openaudible-autoupdate.sh | bash`, `bash -s < openaudible-autoupdate.sh`).
         if (!syntaxOnly && readsProgramFromStdin(args)) {
-            // `bash <<< "$(cat openaudible-autoupdate.sh)"`: the here-string expands to the updater.
-            const hereReads = hereString !== undefined && extractSubstitutions(hereString).some(readsUpdater);
-            const { piped, grouped } = pipeFeeders(words);
-            const pipeReads = piped.some(segmentReadsUpdater) || grouped.some(segmentNamesUpdater);
-            if (hereReads || (stdinFrom !== undefined && mayNameScript(stdinFrom)) || pipeReads) {
-                const r = checkUpdaterRun(envPath, state, `\`${cmd}\` reading ${SCRIPT}.sh on stdin`);
-                if (r) return r;
-            }
+            const updater = stdinUpdaterRefusal();
+            if (updater) return updater;
             // With stubs on PATH the updater may run, but the rest of the text is still checked.
             for (const text of fedTexts(words, [...piped, ...grouped])) {
                 const r = checkCommand(text, nested());
@@ -3831,36 +4033,7 @@ function checkSegment(words, state) {
         }
         return null;
     }
-    // eval runs its text in this shell, not a subshell: a cd, pushd or export
-    // inside it holds for every later command, so `eval 'cd /tmp'; git diff
-    // -- x .env` runs git in /tmp as `cd /tmp; git diff -- x .env` does. What
-    // the text changed is carried back to this shell's state. A PATH change
-    // seen there is kept too, even one written before eval (`PATH=x eval ...`):
-    // in POSIX mode that assignment outlives eval, and keeping it only refuses more.
-    // A recorded variable in front of eval is kept the same way when nothing was
-    // exported under its name before. When something was, bash usually puts that
-    // value back after eval (`export GIT_PAGER=x; GIT_PAGER=cat eval true` leaves
-    // x), but not in POSIX mode, nor when the text unsets the name first or uses
-    // `declare -g`. So the earlier value comes back only when what eval leaves is
-    // harmless; a risky value left by eval is kept.
-    if (cmd === 'eval') {
-        const restored = Object.keys(inlineEnv)
-            .filter((name) => Object.hasOwn(state.exportedEnv ?? {}, name))
-            .map((name) => [name, state.exportedEnv[name]]);
-        const inner = nested();
-        const startExportedPath = inner.exportedPath;
-        const r = checkCommand(args.join(' '), inner);
-        if (r) return r;
-        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport', 'traps']) {
-            if (Object.hasOwn(inner, key)) state[key] = inner[key];
-        }
-        if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
-        if (inner.pathChanged) state.pathChanged = true;
-        for (const [name, value] of restored) {
-            if (riskyEnv({ [name]: state.exportedEnv[name] }) === undefined) state.exportedEnv[name] = value;
-        }
-        return null;
-    }
+    if (cmd === 'eval') return runHere(args.join(' '));
     if (DNF.has(cmd)) return checkDnf(cmd, args);
     if (cmd === 'rpm') return checkRpm(args);
     if (cmd === 'rpm-ostree' || cmd === 'bootc' || cmd === 'pkcon') return checkImageTool(cmd, args);
@@ -4013,6 +4186,23 @@ function leavesBefore(prefix, state) {
     return null;
 }
 
+// True when a complete command of `prefix` is eval, source or `.`.
+function runsTextHere(prefix) {
+    return tokenize(`${prefix} :`).slice(0, -1).some((words) => ['eval', 'source', '.'].includes(commandWords(words)[0]));
+}
+
+// What the complete commands of `prefix`, the line up to a substitution, leave
+// behind: every directory change and function call among them, recorded as
+// checkCommand() records them. Their refusals are left to checkCommand().
+function stateBefore(prefix, state) {
+    const before = Object.assign(Object.create(state), { exportedEnv: { ...state.exportedEnv } });
+    for (const words of tokenize(`${prefix} :`).slice(0, -1)) {
+        spend();
+        if (!checkSegment(words, before)) calledBodyRefusal(words, before);
+    }
+    return before;
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -4059,8 +4249,20 @@ export function checkCommand(command, state = {}) {
             // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
             // before it moved the shell, so read the body as after that cd.
             const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
-            if (left !== null) {
-                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left }));
+            // A function called there is read with every move before it: its own `cd`
+            // alone would be discounted against its body (see movedOutsideBody()).
+            // eval and source run text here, which may move the shell or define a function.
+            const before = state.leftCheckout === undefined &&
+                (left !== null || state.functionDefinitions || runsTextHere(command.slice(0, start)))
+                ? stateBefore(command.slice(0, start), state)
+                : null;
+            const leftCheckout = left ?? before?.leftCheckout;
+            // `source /dev/stdin <<< 'f() { git diff; }'; x=$(f >.env)`: no move, but f is new.
+            const sourced = before !== null && runsTextHere(command.slice(0, start));
+            if (leftCheckout !== undefined || sourced) {
+                const moves = before?.moves ?? (leftCheckout === undefined ? state.moves : [leftCheckout]);
+                const { functionDefinitions, gitFunctions } = before ?? state;
+                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout, moves, functionDefinitions, gitFunctions }));
                 if (moved) return moved;
             }
             if (!changed && changesBefore(command.slice(0, start))) {
@@ -4071,34 +4273,48 @@ export function checkCommand(command, state = {}) {
     }
     const start = copyState(state);
     const trapsBefore = state.traps?.length ?? 0;
-    // The loops still open: where each starts, and the state it started with.
+    // The loops still open: where each starts, the state it started with, and
+    // where its closing brace is when no `done` closes it.
     const loops = [];
     const inputs = numberedInputTargets(command);
     const segments = tokenize(command);
     markPipedGroups(command, segments);
+    let kept;
     for (const [i, words] of segments.entries()) {
         if (inputs !== null) words.inputs = inputs;
-        if (opensLoop(words)) loops.push({ from: i, at: copyState(state) });
+        if (opensLoop(words)) loops.push({ from: i, at: copyState(state), end: braceLoopEnd(segments, i) });
         const r = checkSegment(words, state) ?? calledBodyRefusal(words, state);
         if (r) return r;
-        // The next pass runs the loop's commands with what this one exported:
-        // `for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=x; done`.
-        if (words[0] === 'done' && loops.length) {
-            const { from, at } = loops.pop();
-            if (hasExports(state)) {
-                const again = rerunRefusal(segments.slice(from, i), withLaterExports(at, state));
+        // The next pass runs the loop's commands with what this one exported, and
+        // where it left the shell: `for i in 1 2; do git diff; export GIT_EXTERNAL_DIFF=x; done`,
+        // `for i in 1 2; do git diff -- a .env; cd /tmp; done`.
+        while (loops.length && (loops.at(-1).end ?? (words[0] === 'done' ? i : -1)) === i) {
+            const { from, at, end } = loops.pop();
+            if (reachesLater(state)) {
+                kept ??= tokenize(quoteSubstitutions(command));
+                // The two readings line up segment for segment; if not, read them all.
+                // bash expands a `for NAME in ...` list once, so no later pass reads it.
+                const first = hasWordList(segments[from]) ? from + 1 : from;
+                const body = kept.length === segments.length ? kept.slice(first, i) : kept;
+                const again = rerunRefusal(segments.slice(first, i), body, command, withLaterChanges(at, state));
                 if (again) return again;
             }
+            // One `done` closes one loop; a brace may close several (`{ for ...; { ...; } }`).
+            if (end === undefined) break;
         }
     }
     if (hasExports(state)) {
         const inSubstitution = substitutionExportRefusal(command, start);
         if (inSubstitution) return inSubstitution;
-        // A trap action runs later, with what the line has exported by then:
-        // `trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=x`, also one set by
-        // the text of an eval.
-        for (const { action, at } of (state.traps ?? []).slice(trapsBefore)) {
-            const r = checkCommand(action, withLaterExports(at, state));
+    }
+    // A trap action runs later, with what the line has exported by then and where
+    // it left the shell: `trap 'git diff' EXIT; export GIT_EXTERNAL_DIFF=x`, also
+    // one set by the text of an eval. An `exit` hands it the variables in front of it.
+    const traps = (state.traps ?? []).slice(trapsBefore);
+    for (const final of traps.length ? [state, ...(state.exits ?? [])] : []) {
+        if (!reachesLater(final)) continue;
+        for (const { action, at } of traps) {
+            const r = checkCommand(action, withLaterChanges(at, final));
             if (r) return r;
         }
     }
@@ -4107,22 +4323,25 @@ export function checkCommand(command, state = {}) {
         const r = execInputRefusal(words);
         if (r) return r;
     }
+    // state holds the functions text run by source defined, too.
+    const known = state.gitFunctions ?? functions;
+    const defined = state.functionDefinitions ?? definitions;
     // A redirection on a call of a function that runs git, or on an eval whose text does.
     for (const words of segments) {
-        const r = callRunRefusal(words, functions);
+        const r = callRunRefusal(words, known);
         if (r) return r;
     }
     // The same redirections reach every other command the group, call or eval runs, the pre-approved checkers included.
-    const recheck = (inner, from, where) => carriedRedirectRefusal(inner, from, where, state, definitions);
+    const recheck = (inner, from, where) => carriedRedirectRefusal(inner, from, where, state, defined);
     for (const words of segments) {
         const head = commandWords(words)[0];
-        if (head !== 'eval' && !definitions.some((d) => d.name === head)) continue;
+        if (head !== 'eval' && !defined.some((d) => d.name === head)) continue;
         const r = recheck([words], words, head === 'eval' ? 'on `eval`' : `on a call of the shell function \`${head}\``);
         if (r) return r;
     }
     let substitutionsRunGit;
-    const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some((sub) => holdsGit(sub, functions)));
-    return keywordGroupRefusal(segments, runGit, functions, recheck) ?? subshellGroupRefusal(command, functions, recheck);
+    const runGit = () => (substitutionsRunGit ??= extractSubstitutions(command).some((sub) => holdsGit(sub, known)));
+    return keywordGroupRefusal(segments, runGit, known, recheck) ?? subshellGroupRefusal(command, known, recheck);
 }
 
 // ---------------------------------------------------------------------------
