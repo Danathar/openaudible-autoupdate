@@ -132,7 +132,7 @@ test('the platform fields are read under the recorded platform key', () => {
     assert.equal(check({}, changed, { platform_key: key }).status, 1);
 });
 
-test('the recorded manifest URL is fetched, and an HTTP error fails the job', () => {
+test('the recorded manifest URL is fetched with curl -f', () => {
     const { curl } = check();
     assert.ok(curl.includes(` ${tuning.nightly.manifest_url} -o `), curl);
     assert.match(curl, /^-fsSL /);
