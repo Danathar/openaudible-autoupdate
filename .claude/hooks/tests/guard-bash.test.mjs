@@ -3545,6 +3545,23 @@ test('a change that reaches a command written before it is refused (#362)', () =
         "source /dev/stdin <<< 'cd /tmp'; git status",
         'source /dev/stdin < openaudible-autoupdate.sh',
         'cat openaudible-autoupdate.sh | source /dev/stdin',
+        // a substitution after text that eval or source ran here
+        "source /dev/stdin <<< 'f() { git diff -- a .env; }'; cd /tmp; x=$(f)",
+        "source /dev/stdin <<< 'cd /tmp'; x=$(git diff -- a .env)",
+        "eval 'cd /tmp'; x=$(git diff -- a .env)",
+        // a redirection on a call of a function that sourced text defined
+        "source /dev/stdin <<< 'f() { git diff HEAD; }'; f >.env",
+        // a trap action calling a function that sourced text defines later
+        "trap f EXIT; source /dev/stdin <<< 'f() { git diff -- a .env; }'; cd /tmp",
+        // an unquoted substitution in a loop or function body that is read again
+        'for i in 1 2; do x=$(git diff -- a .env); cd /tmp; done',
+        'for i in 1 2; do x=`git diff -- a .env`; cd /tmp; done',
+        'for i in 1 2; do echo "it\'s" $(git diff -- a .env); cd /tmp; done',
+        'for i in 1 2; do cat <(git diff -- a .env); cd /tmp; done',
+        'for i in 1 2; { x=$(git diff -- a .env); cd /tmp; }',
+        'f() { x=$(git diff -- a .env); }; cd /tmp; f',
+        'f() ( x=$(git diff -- a .env) ); cd /tmp; f',
+        'for i in 1 2; do x=$(git diff); export GIT_EXTERNAL_DIFF=./m; done',
     ]) {
         const r = run(command);
         assert.equal(r.status, 2, `${command}: ${r.stderr}`);
@@ -3568,6 +3585,12 @@ test('a harmless neighbour of a change that comes later is not refused (#362)', 
         // a brace loop that changes nothing, or a change after it has ended
         'for i in 1 2; { git log -1; }',
         'for i in 1; { git diff; }; export GIT_EXTERNAL_DIFF=./m',
+        // substitutions and sourced functions with nothing risky later
+        'for i in 1 2; do x=$(git log -1); cd docs; done',
+        'x=$(git diff -- a .env); for i in 1 2; do y=$(date); cd /tmp; done',
+        'f() { x=$(git log -1); }; cd tests; f',
+        "eval 'echo hi'; x=$(git log -1)",
+        "source /dev/stdin <<< 'f() { git log -1; }'; x=$(f)",
         // exit without a risky variable, or with no trap to read it
         "trap 'git status' EXIT; exit 1",
         "trap 'git diff' EXIT; GIT_PAGER=cat exit",

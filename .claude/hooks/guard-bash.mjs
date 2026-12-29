@@ -2040,6 +2040,38 @@ function bodySegments(segments) {
 }
 
 /**
+ * `text` with every unquoted substitution put in double quotes. tokenize()
+ * keeps no text for an unquoted one (`x=$(git diff)` reads as `x=$()`), and
+ * does keep it for a quoted one, so a body read again later still has it.
+ */
+function quoteSubstitutions(text) {
+    let out = '';
+    let copied = 0;
+    walkExpanded(text, (t, i, inDouble) => {
+        if (inDouble || t !== text) return undefined;
+        let end;
+        if ('$<>'.includes(t[i]) && t[i + 1] === '(') end = closeParen(t, i + 2);
+        else if (t[i] === '`') end = (t.indexOf('`', i + 1) + 1) || t.length;
+        else return undefined;
+        out += `${t.slice(copied, i)}"${t.slice(i, end)}"`;
+        copied = end;
+        return end;
+    });
+    return out + text.slice(copied);
+}
+
+/**
+ * The substitutions written in the words and redirections of `segments`, as
+ * tokenize(quoteSubstitutions(...)) reads them. Each word is read alone too: an
+ * apostrophe in one would otherwise hide the next.
+ */
+function segmentSubstitutions(segments) {
+    const texts = segments.flatMap((words) =>
+        [words.join(' '), ...words, ...(words.outs ?? []), words.stdinFrom, words.hereString].filter(Boolean));
+    return new Set(texts.flatMap(extractSubstitutions));
+}
+
+/**
  * Every shell function defined in `text`, as { name, text } for a body in
  * parentheses or { name, segments } for one a reserved word opens. Quoted
  * text is data, so a definition inside quotes is not one, except in the text
@@ -2066,7 +2098,12 @@ function functionDefinitions(text, depth = 0) {
             const end = closeParen(t, start + 1);
             found.push({ name: head[1], text: t.slice(start + 1, Math.max(start + 1, end - 1)) });
         } else if (t[start] !== '(') {
-            found.push({ name: head[1], segments: bodySegments(tokenize(t.slice(start))) });
+            const body = t.slice(start);
+            found.push({
+                name: head[1],
+                segments: bodySegments(tokenize(body)),
+                kept: bodySegments(tokenize(quoteSubstitutions(body))),
+            });
         }
         // Carry on inside the body, so a definition nested in it is found too.
         return start;
@@ -2984,19 +3021,25 @@ function withLaterChanges(at, final) {
         homeSet: at.homeSet ?? final.homeSet,
         leftCheckout: at.leftCheckout ?? final.moves?.[0],
         moves: final.moves,
+        // Bash looks a function up when it is called, so one defined later counts.
+        functionDefinitions: final.functionDefinitions,
+        gitFunctions: final.gitFunctions,
     });
 }
 
-/** A refusal for the commands of a text read again in `state` (a function body, a loop pass), or null. */
-function rerunRefusal(segments, state, calls) {
+/**
+ * A refusal for the commands of a text read again in `state` (a function body,
+ * a loop pass), or null. `kept` is the same text with its substitutions kept.
+ */
+function rerunRefusal(segments, kept, state, calls) {
     for (const segment of segments) {
         spend();
         const r = checkSegment(segment, state) ?? calledBodyRefusal(segment, state, calls);
         if (r) return r;
-        for (const sub of extractSubstitutions(segment.join(' '))) {
-            const inSub = checkCommand(sub, Object.create(state));
-            if (inSub) return inSub;
-        }
+    }
+    for (const sub of segmentSubstitutions(kept)) {
+        const inSub = checkCommand(sub, Object.create(state));
+        if (inSub) return inSub;
     }
     return null;
 }
@@ -3041,7 +3084,7 @@ function calledBodyRefusal(words, state, calls = new Set()) {
     if (!named.length) return null;
     // An eval's text is parsed for definitions twice, from the line and as the text
     // runs. Counted twice, its body's `cd` would also discount a real one.
-    const bodies = [...new Map(named.map((d) => [d.text ?? JSON.stringify(d.segments), d])).values()];
+    const bodies = [...new Map(named.map((d) => [d.text ?? JSON.stringify([d.segments, d.kept]), d])).values()];
     const inlineEnv = {};
     for (const w of words) {
         if (!isAssignment(w)) {
@@ -3065,7 +3108,8 @@ function calledBodyRefusal(words, state, calls = new Set()) {
     const start = { ...inner.exportedEnv };
     inner.exportedEnv = { ...start };
     for (const [i, body] of bodies.entries()) {
-        const r = rerunRefusal(read[i], inner, new Set([...calls, body]));
+        const kept = body.kept ?? tokenize(quoteSubstitutions(body.text));
+        const r = rerunRefusal(read[i], kept, inner, new Set([...calls, body]));
         if (r) return r;
     }
     if (Object.hasOwn(inner, 'exits')) state.exits = inner.exits;
@@ -4114,6 +4158,11 @@ function leavesBefore(prefix, state) {
     return null;
 }
 
+// True when a complete command of `prefix` is eval, source or `.`.
+function runsTextHere(prefix) {
+    return tokenize(`${prefix} :`).slice(0, -1).some((words) => ['eval', 'source', '.'].includes(commandWords(words)[0]));
+}
+
 // What the complete commands of `prefix`, the line up to a substitution, leave
 // behind: every directory change and function call among them, recorded as
 // checkCommand() records them. Their refusals are left to checkCommand().
@@ -4174,13 +4223,16 @@ export function checkCommand(command, state = {}) {
             const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
             // A function called there is read with every move before it: its own `cd`
             // alone would be discounted against its body (see movedOutsideBody()).
-            const before = state.leftCheckout === undefined && (left !== null || state.functionDefinitions)
+            // eval and source run text here, which may move the shell or define a function.
+            const before = state.leftCheckout === undefined &&
+                (left !== null || state.functionDefinitions || runsTextHere(command.slice(0, start)))
                 ? stateBefore(command.slice(0, start), state)
                 : null;
             const leftCheckout = left ?? before?.leftCheckout;
             if (leftCheckout !== undefined) {
                 const moves = before.moves ?? [leftCheckout];
-                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout, moves }));
+                const { functionDefinitions, gitFunctions } = before ?? state;
+                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout, moves, functionDefinitions, gitFunctions }));
                 if (moved) return moved;
             }
             if (!changed && changesBefore(command.slice(0, start))) {
@@ -4197,6 +4249,7 @@ export function checkCommand(command, state = {}) {
     const inputs = numberedInputTargets(command);
     const segments = tokenize(command);
     markPipedGroups(command, segments);
+    let kept;
     for (const [i, words] of segments.entries()) {
         if (inputs !== null) words.inputs = inputs;
         if (opensLoop(words)) loops.push({ from: i, at: copyState(state), end: braceLoopEnd(segments, i) });
@@ -4208,7 +4261,10 @@ export function checkCommand(command, state = {}) {
         while (loops.length && (loops.at(-1).end ?? (words[0] === 'done' ? i : -1)) === i) {
             const { from, at, end } = loops.pop();
             if (reachesLater(state)) {
-                const again = rerunRefusal(segments.slice(from, i), withLaterChanges(at, state));
+                kept ??= tokenize(quoteSubstitutions(command));
+                // The two readings line up segment for segment; if not, read them all.
+                const body = kept.length === segments.length ? kept.slice(from, i) : kept;
+                const again = rerunRefusal(segments.slice(from, i), body, withLaterChanges(at, state));
                 if (again) return again;
             }
             // One `done` closes one loop; a brace may close several (`{ for ...; { ...; } }`).
@@ -4237,7 +4293,8 @@ export function checkCommand(command, state = {}) {
     }
     // A redirection on a call of a function that runs git, or on an eval whose text does.
     for (const words of segments) {
-        const r = callRunRefusal(words, functions);
+        // state holds the functions text run by source defined, too.
+        const r = callRunRefusal(words, state.gitFunctions ?? functions);
         if (r) return r;
     }
     // The same redirections reach every other command the group, call or eval runs, the pre-approved checkers included.
