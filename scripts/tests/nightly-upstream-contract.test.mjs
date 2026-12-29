@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,7 @@ const block =
 assert.ok(block, 'nightly-compliance.yml has no step checking the upstream manifest');
 const script = block[1].replace(/^ {10}/gm, '');
 const updater = readFileSync(join(root, 'openaudible-autoupdate.sh'), 'utf8');
+const tuning = JSON.parse(readFileSync(join(root, '.github/auto-qa-tuning.json'), 'utf8'));
 
 // Writes $MANIFEST to the -o file and records the arguments.
 const STUB = `#!/usr/bin/env bash
@@ -34,18 +35,21 @@ const GOOD = {
     sha256: 'a'.repeat(64),
 };
 
-function check(change = {}, scriptText = updater) {
-    const { version, download_dir, file, sha256 } = { ...GOOD, ...change };
+function check(change = {}, scriptText = updater, nightly = {}) {
+    const { version, download_dir, file, sha256, key = 'linux_x86_64_rpm' } = { ...GOOD, ...change };
     const dir = mkdtempSync(join(tmpdir(), 'nightly-upstream-contract-'));
     try {
         mkdirSync(join(dir, 'bin'));
         mkdirSync(join(dir, '.github'));
         writeFileSync(join(dir, 'bin/curl'), STUB, { mode: 0o755 });
-        copyFileSync(join(root, '.github/auto-qa-tuning.json'), join(dir, '.github/auto-qa-tuning.json'));
+        writeFileSync(
+            join(dir, '.github/auto-qa-tuning.json'),
+            JSON.stringify({ ...tuning, nightly: { ...tuning.nightly, ...nightly } }),
+        );
         writeFileSync(join(dir, 'openaudible-autoupdate.sh'), scriptText);
         writeFileSync(
             join(dir, 'upstream.json'),
-            JSON.stringify({ version, download_dir, platforms: { linux_x86_64_rpm: { file, sha256 } } }),
+            JSON.stringify({ version, download_dir, platforms: { [key]: { file, sha256 } } }),
         );
         const run = spawnSync('bash', ['-e', '-c', script], {
             cwd: dir,
@@ -56,7 +60,8 @@ function check(change = {}, scriptText = updater) {
                 CURL_ARGS: join(dir, 'curl-args'),
             },
         });
-        return { ...run, curl: readFileSync(join(dir, 'curl-args'), 'utf8') };
+        const args = join(dir, 'curl-args');
+        return { ...run, curl: existsSync(args) ? readFileSync(args, 'utf8') : null };
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -78,6 +83,7 @@ for (const [why, change, field] of [
     ['a version with a dash', { version: '5.4-1' }, 'version'],
     ['a version that is not only numbers', { version: '5.4b1' }, 'version'],
     ['a missing version', { version: undefined }, 'version'],
+    ['a version that is a JSON number', { version: 5 }, 'version'],
     ['an uppercase sha256', { sha256: 'A'.repeat(64) }, 'sha256'],
 ]) {
     test(`${why} fails the check`, () => {
@@ -101,4 +107,33 @@ for (const name of ['latest_version', 'download_dir', 'file_name', 'expected_sha
 
 test('the manifest is fetched over https only, as the updater does', () => {
     assert.match(check().curl, /--proto =https --proto-redir =https /);
+});
+
+// Without these the job could check a manifest, or a platform, that the
+// updater does not read, and stay green while every user's run fails.
+for (const [name, value] of [
+    ['manifest_url', 'https://example.test/other.json'],
+    ['platform_key', 'linux_aarch64_rpm'],
+]) {
+    test(`a recorded ${name} that differs from the updater's default stops the job before the fetch`, () => {
+        const run = check({}, updater, { [name]: value });
+        assert.equal(run.status, 1, run.stdout + run.stderr);
+        assert.ok(run.stdout.includes('differ from the defaults in openaudible-autoupdate.sh'), run.stdout);
+        assert.equal(run.curl, null);
+    });
+}
+
+test('the platform fields are read under the recorded platform key', () => {
+    const key = 'linux_aarch64_rpm';
+    const changed = updater.replace('PLATFORM_KEY:=linux_x86_64_rpm', `PLATFORM_KEY:=${key}`);
+    assert.notEqual(changed, updater);
+    const run = check({ key }, changed, { platform_key: key });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(check({}, changed, { platform_key: key }).status, 1);
+});
+
+test('the recorded manifest URL is fetched, and an HTTP error fails the job', () => {
+    const { curl } = check();
+    assert.ok(curl.includes(` ${tuning.nightly.manifest_url} -o `), curl);
+    assert.match(curl, /^-fsSL /);
 });
