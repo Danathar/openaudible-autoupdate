@@ -3037,8 +3037,11 @@ function braceLoopEnd(segments, from) {
  */
 function calledBodyRefusal(words, state, calls = new Set()) {
     const head = commandWords(words)[0];
-    const bodies = (state.functionDefinitions ?? []).filter((d) => d.name === head && !calls.has(d));
-    if (!bodies.length) return null;
+    const named = (state.functionDefinitions ?? []).filter((d) => d.name === head && !calls.has(d));
+    if (!named.length) return null;
+    // An eval's text is parsed for definitions twice, from the line and as the text
+    // runs. Counted twice, its body's `cd` would also discount a real one.
+    const bodies = [...new Map(named.map((d) => [d.text ?? JSON.stringify(d.segments), d])).values()];
     const inlineEnv = {};
     for (const w of words) {
         if (!isAssignment(w)) {
@@ -3832,7 +3835,7 @@ function checkSegment(words, state) {
         const startExportedPath = inner.exportedPath;
         const r = checkCommand(text, inner);
         if (r) return r;
-        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport', 'traps', 'moves', 'exits']) {
+        for (const key of ['leftCheckout', 'changed', 'cdpath', 'exportedGhRepo', 'exportedEnv', 'allexport', 'traps', 'moves', 'exits', 'functionDefinitions', 'gitFunctions']) {
             if (Object.hasOwn(inner, key)) state[key] = inner[key];
         }
         if (inner.exportedPath !== startExportedPath) state.exportedPath = inner.exportedPath;
@@ -4111,6 +4114,18 @@ function leavesBefore(prefix, state) {
     return null;
 }
 
+// What the complete commands of `prefix`, the line up to a substitution, leave
+// behind: every directory change and function call among them, recorded as
+// checkCommand() records them. Their refusals are left to checkCommand().
+function stateBefore(prefix, state) {
+    const before = Object.assign(Object.create(state), { exportedEnv: { ...state.exportedEnv } });
+    for (const words of tokenize(`${prefix} :`).slice(0, -1)) {
+        spend();
+        if (!checkSegment(words, before)) calledBodyRefusal(words, before);
+    }
+    return before;
+}
+
 /** Analyse a command line. Returns null if allowed, else { blocked, reason }. */
 export function checkCommand(command, state = {}) {
     if (command.includes('CDPATH')) state.cdpath = true;
@@ -4157,8 +4172,15 @@ export function checkCommand(command, state = {}) {
             // `cd /tmp; x=$(git diff -- x .env)`: git in the body runs where the cd
             // before it moved the shell, so read the body as after that cd.
             const left = state.leftCheckout === undefined ? leavesBefore(command.slice(0, start), state) : null;
-            if (left !== null) {
-                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout: left, moves: [left] }));
+            // A function called there is read with every move before it: its own `cd`
+            // alone would be discounted against its body (see movedOutsideBody()).
+            const before = state.leftCheckout === undefined && (left !== null || state.functionDefinitions)
+                ? stateBefore(command.slice(0, start), state)
+                : null;
+            const leftCheckout = left ?? before?.leftCheckout;
+            if (leftCheckout !== undefined) {
+                const moves = before.moves ?? [leftCheckout];
+                const moved = checkCommand(sub, Object.assign(Object.create(state), { leftCheckout, moves }));
                 if (moved) return moved;
             }
             if (!changed && changesBefore(command.slice(0, start))) {

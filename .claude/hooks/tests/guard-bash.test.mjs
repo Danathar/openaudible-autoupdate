@@ -3496,6 +3496,15 @@ test('a change that reaches a command written before it is refused (#362)', () =
         'f() ( git diff -- a .env ); cd /tmp; f',
         'f() { git diff -- a .env; }; cd /tmp; x="$(f)"',
         'f() { git log -1; cd /tmp; }; f; f',
+        // a substitution after the function's own move has run
+        'f() { git diff -- a .env; cd /tmp; }; export GIT_PAGER=cat; f; echo "$(f)"',
+        'f() { git diff -- a .env; cd /tmp; }; f; echo "$(f)"',
+        'f() { git diff -- a .env; cd /tmp; }; cd /tmp; x=$(f)',
+        // a definition in eval text is parsed twice, and its cd must count once
+        "eval 'f() { git diff -- a .env; cd /tmp; }; cd /tmp; f'",
+        // a function defined by text that source reads from stdin
+        "source /dev/stdin <<< 'f() { git diff; }'; export GIT_EXTERNAL_DIFF=./m; f",
+        "source /dev/stdin <<< 'f() { git diff -- a .env; }'; cd /tmp; f",
         'f() { shellcheck a.sh; }; cd /tmp; f',
         "eval 'cd /tmp'; f() { git status; }; f",
         "trap 'git diff -- a .env' EXIT; cd /tmp",
@@ -3551,6 +3560,8 @@ test('a harmless neighbour of a change that comes later is not refused (#362)', 
         'for i in 1 2; do git log -1; cd docs; done',
         // git runs before the function's own move
         'f() { git log -1; cd /tmp; }; f',
+        'f() { git log -1; cd /tmp; }; x=$(f)',
+        "source /dev/stdin <<< 'f() { git log -1; }'; f",
         // nothing checked runs after the move
         "trap 'rm -f x' EXIT; cd /tmp",
         'for i in 1 2; do ls; cd /tmp; done',
