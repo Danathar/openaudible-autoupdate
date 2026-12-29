@@ -2066,15 +2066,21 @@ function quoteSubstitutions(text) {
  * apostrophe in one would otherwise hide the next. A word has lost its double
  * quotes and a here-document body is not a word, so those `source`, the text
  * the segments come from, expands are also looked for in them: `"it's $(x)"`,
- * and a body whose delimiter is unquoted.
+ * and a body whose delimiter is unquoted. They are matched with their
+ * delimiters, so the same words written as plain text are not a substitution,
+ * and without quotes and backslashes, which a word has lost and `source` has not.
  */
 function segmentSubstitutions(segments, source = '') {
     const texts = segments.flatMap((words) =>
         [words.join(' '), ...words, ...(words.outs ?? []), words.stdinFrom, words.hereString].filter(Boolean));
     const found = new Set(texts.flatMap(extractSubstitutions));
     const all = [...texts, ...segments.map((words) => words.heredocBody).filter(Boolean)];
+    const unquoted = (text) => text.replace(/["'\\]/g, '');
+    const bare = all.map(unquoted);
     for (const sub of extractSubstitutions(source)) {
-        if (all.some((text) => text.includes(sub))) found.add(sub);
+        const inner = unquoted(sub);
+        const written = [`$(${inner})`, `\`${inner}\``, `<(${inner})`, `>(${inner})`];
+        if (bare.some((text) => written.some((form) => text.includes(form)))) found.add(sub);
     }
     return found;
 }
@@ -3053,8 +3059,8 @@ function rerunRefusal(segments, kept, source, state, calls) {
     return null;
 }
 
-/** True when the segment opens a loop, which `done` closes. */
-function opensLoop(words) {
+/** The index of the reserved word that opens the segment's loop, or -1. */
+function loopWordIndex(words) {
     let k = 0;
     // `time` and its `-p` may stand before a loop: `time -p for i in 1 2; do ...; done`.
     while (k < words.length) {
@@ -3064,13 +3070,18 @@ function opensLoop(words) {
         } else if (KEYWORDS.has(words[k]) && words[k] !== 'while' && words[k] !== 'until') k++;
         else break;
     }
-    return ['for', 'select', 'while', 'until'].includes(words[k]);
+    return ['for', 'select', 'while', 'until'].includes(words[k]) ? k : -1;
+}
+
+/** True when the segment opens a loop, which `done` closes. */
+function opensLoop(words) {
+    return loopWordIndex(words) !== -1;
 }
 
 /** True when the segment is `for NAME in ...` or `select NAME in ...`, whose words are all the list. */
 function hasWordList(words) {
-    const k = words.findIndex((word) => word === 'for' || word === 'select');
-    return k !== -1 && words[k + 2] === 'in';
+    const k = loopWordIndex(words);
+    return (words[k] === 'for' || words[k] === 'select') && words[k + 2] === 'in';
 }
 
 /**
@@ -3079,7 +3090,9 @@ function hasWordList(words) {
  * Only `for` and `select` take such a body; after `while` a brace group is the condition.
  */
 function braceLoopEnd(segments, from) {
-    if (!segments[from].some((word) => word === 'for' || word === 'select')) return undefined;
+    // Only the opening word counts: `for` among the arguments of a `while` condition is plain text.
+    const opener = segments[from][loopWordIndex(segments[from])];
+    if (opener !== 'for' && opener !== 'select') return undefined;
     const body = segments.findIndex((words, i) => i > from && (words[0] === 'do' || words[0] === '{'));
     if (body === -1 || segments[body][0] === 'do') return undefined;
     return body + bodySegments(segments.slice(body)).length - 1;

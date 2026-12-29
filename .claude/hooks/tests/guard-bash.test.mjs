@@ -3573,6 +3573,14 @@ test('a change that reaches a command written before it is refused (#362)', () =
         // a while condition and a for loop without a word list run again
         'while x=$(git diff -- a .env); do cd /tmp; done',
         'for i do git diff -- a .env; cd /tmp; done',
+        // `for NAME in` among the arguments of a condition is not a word list
+        'while git diff for x in; do export GIT_EXTERNAL_DIFF=./m; done',
+        'until git log -1 --grep for x in; do export GIT_PAGER=./m; done',
+        'while for i in $(git diff -- a .env); do cd /tmp; done; do :; done',
+        'while git diff for x; { export GIT_EXTERNAL_DIFF=./m; }; do :; done',
+        // escaped quotes in backticks, after an apostrophe
+        'for i in 1 2; do echo "it\'s `git diff -- \\"a\\" .env`"; cd /tmp; done',
+        'f() { echo "it\'s `git diff -- \\"a\\" .env`"; }; cd /tmp; f',
         // a group, checker or substitution that reaches a function sourced text defined
         "source /dev/stdin <<< 'f() { git diff HEAD; }'; { f; } >.env",
         "source /dev/stdin <<< 'f() { git diff HEAD; }'; (f) >.env",
@@ -3622,6 +3630,9 @@ test('a harmless neighbour of a change that comes later is not refused (#362)', 
         'for f in $(git ls-files); do (cd "$(dirname "$f")" && ls); done',
         'for f in $(git ls-files); { cd /tmp; }',
         'select f in $(git ls-files); do cd /tmp; done',
+        // the words of a substitution elsewhere on the line, written as text
+        'x=$(git status); for i in 1 2; do echo "git status"; cd /tmp; done',
+        'x=`git status`; for i in 1 2; do echo "git status"; cd /tmp; done',
         // a quoted delimiter or single quotes make the text data
         "for i in 1 2; do cat <<'EOF'\n$(git diff -- a .env)\nEOF\ncd /tmp; done",
         `for i in 1 2; do echo "it's fine $(date)"; cd /tmp; done`,
