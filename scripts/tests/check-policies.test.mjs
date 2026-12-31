@@ -139,6 +139,13 @@ test('real repository trees: classify picks the most dangerous tier', () => {
     assert.equal(classify(config, 'something/unlisted.txt').tier, 3);
 });
 
+test('classify picks the most dangerous tier whatever order the config lists them in', () => {
+    const both = [...RISK_FIXTURE.tiers, { tier: 0, name: 'top', paths: ['docs/keys/**'] }];
+    for (const tiers of [both, [...both].reverse()]) {
+        assert.equal(classify({ default_tier: 2, tiers }, 'docs/keys/a.md').tier, 0);
+    }
+});
+
 test('this repository passes its own risk-tier drift check', () => {
     assert.deepEqual(checkRiskTiers(JSON.parse(RISK), read('docs/risk-tiers.md')), []);
 });
@@ -401,6 +408,27 @@ test('workflows: step, job and workflow GH_REPO each scope their writes', () => 
     assert.deepEqual(run({ '.github/workflows/a.yml': ok }), []);
 });
 
+test('workflows: job-level GH_REPO scopes its steps, a later step or job does not', () => {
+    const job = (first, second) =>
+        wfWith(`  a:
+    runs-on: ubuntu-latest
+${first}    steps:
+      - name: s
+        run: gh pr close 1
+${second}`);
+    const env = (indent) => `${indent}env:\n${indent}  GH_REPO: \${{ github.repository }}\n`;
+    // No other GH_REPO in the file, so only the job's own env can allow this.
+    assert.deepEqual(run({ '.github/workflows/a.yml': job(env('    '), '') }), []);
+    for (const later of [
+        `      - name: later\n${env('        ')}        run: gh pr view 1\n`,
+        `  b:\n    runs-on: ubuntu-latest\n${env('    ')}    steps:\n      - run: gh pr view 1\n`,
+    ]) {
+        const v = run({ '.github/workflows/a.yml': job('', later) });
+        assert.equal(v.length, 1, later);
+        assert.match(v[0], /a\.yml:11: "gh pr close" has no --repo/);
+    }
+});
+
 test('workflows: an unrelated --repo elsewhere does not scope another write', () => {
     const wf =
         GOOD_WF +
@@ -524,6 +552,15 @@ test('workflows: top-level write permissions are rejected', () => {
     assert.deepEqual(run({ '.github/workflows/a.yml': empty }), []);
 });
 
+test('workflows: a write scope after a blank line, or after extra spaces, is rejected', () => {
+    for (const scope of ['\n  issues: write', '  issues:  write']) {
+        const wf = GOOD_WF.replace('contents: read', `contents: read\n${scope}`);
+        const v = run({ '.github/workflows/a.yml': wf });
+        assert.equal(v.length, 1, JSON.stringify(scope));
+        assert.match(v[0], /top-level permissions grant write \("issues: +write"\)/);
+    }
+});
+
 test('workflows: a write scope in an inline permissions map is rejected', () => {
     for (const inline of ['{ contents: write }', '{contents: read, issues: write}']) {
         const wf = GOOD_WF.replace('permissions:\n  contents: read', `permissions: ${inline}`);
@@ -571,6 +608,13 @@ test('workflows: event expressions in run scripts are rejected, env use is not',
 
     const safe = GOOD_WF + '      - run: echo "${{ github.event.pull_request.number }} ${{ github.sha }}"\n';
     assert.deepEqual(run({ '.github/workflows/a.yml': safe }), []);
+});
+
+test('workflows: a blank line in a run block does not end the scan', () => {
+    const wf = GOOD_WF + '      - run: |\n          echo ok\n\n          echo "${{ github.head_ref }}"\n';
+    const v = run({ '.github/workflows/a.yml': wf });
+    assert.equal(v.length, 1);
+    assert.match(v[0], /a\.yml:14:.*github\.head_ref/);
 });
 
 // ---- risk tiers
@@ -675,6 +719,11 @@ test('a missing risk-tier doc is a violation, not a skipped check', () => {
     }
 });
 
+test('checkAll reports drift between the risk-tier doc and risk-config.json', () => {
+    const v = run({ 'docs/risk-tiers.md': TABLE.replace('| low |', '| minor |') }, { risk: true });
+    assert.deepEqual(v, ['docs/risk-tiers.md: tier 2 is named "minor", risk-config.json says "low"']);
+});
+
 test('invalid policy JSON is reported and the other policies still run', () => {
     const v = run({
         'policies/workflow-permissions.json': '{ "workflowGlobs": [',
@@ -752,6 +801,12 @@ test('install-safety: gpgcheck bypass options and insecure curl fail, with line 
     }
 });
 
+test('install-safety: a comment at the end of a line does not hide its bypass', () => {
+    const v = withScript(GOOD_SCRIPT + 'sudo dnf install -y --nogpgcheck "$rpm_path" # local file\n');
+    assert.equal(v.length, 1);
+    assert.match(v[0], /:11: forbidden option \/--nogpgcheck\//);
+});
+
 test('install-safety: a bypass named only in a comment is allowed', () => {
     assert.deepEqual(withScript(GOOD_SCRIPT + '# never pass --nogpgcheck here\n'), []);
 });
@@ -778,6 +833,19 @@ test('install-safety: missing or non-aborting checksum comparison fails', () => 
     const noExit = withScript(GOOD_SCRIPT.replace('  exit 1\n', '  true\n'));
     assert.equal(noExit.length, 1);
     assert.match(noExit[0], /:6: the sha256 mismatch branch must exit within 4 lines/);
+});
+
+test('install-safety: an exit outside the mismatch branch does not count', () => {
+    const body = GOOD_SCRIPT.replace('  exit 1\n', '  true\n');
+    for (const other of [
+        body.replace('set -euo pipefail\n', 'set -euo pipefail\ncommand -v curl || exit 1\n'),
+        body.replace('actual_sha256=$', '[ -s "$rpm_path" ] || exit 1\nactual_sha256=$'),
+        body + 'exit 0\n',
+    ]) {
+        const v = withScript(other);
+        assert.equal(v.length, 1, other);
+        assert.match(v[0], /the sha256 mismatch branch must exit within 4 lines/);
+    }
 });
 
 test('install-safety: swapped operand order and yum/rpm installers are recognised', () => {
