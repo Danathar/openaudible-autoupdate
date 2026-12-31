@@ -1,6 +1,9 @@
-// Tests for .claude/hooks/guard-bash.mjs. Each case spawns the hook exactly
-// as Claude Code does: JSON on stdin, decision from the exit code (0 allow,
-// 2 block) and stderr.
+// Tests for .claude/hooks/guard-bash.mjs. Most cases call checkCommand(), the
+// whole decision, in this process (run()): starting node once per case took
+// most of the suite's time, and the mutation check runs the suite once per
+// mutant. The cases about the hook as a program (its input, environment, exit
+// code, stderr and time limit) spawn it as Claude Code does (runHook()): JSON
+// on stdin, decision from the exit code (0 allow, 2 block) and stderr.
 //
 // The "stubs on PATH" exemption looks at the disk, so the cases run against a
 // throwaway project directory (CLAUDE_PROJECT_DIR) built under the OS temp dir:
@@ -15,8 +18,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { assignedNames, checkCommand, GIT_COMMAND_RUNNERS } from '../guard-bash.mjs';
-import { closeParen, startBudget } from '../shell-reader.mjs';
+import { assignedNames, BUDGET_MS, checkCommand, GIT_COMMAND_RUNNERS } from '../guard-bash.mjs';
+import { closeParen, OverBudget, startBudget } from '../shell-reader.mjs';
 
 const HOOK = fileURLToPath(new URL('../guard-bash.mjs', import.meta.url));
 
@@ -40,9 +43,35 @@ mkdirSync(join(PROJECT, 'tests/filelinks'), { recursive: true });
 for (const name of ['sudo', 'dnf', 'rpm']) symlinkSync(join(OUTSIDE, name), join(PROJECT, 'tests/filelinks', name));
 after(() => rmSync(OUTSIDE, { recursive: true, force: true }));
 mkdirSync(join(PROJECT, 'tests/empty'), { recursive: true });
-after(() => rmSync(PROJECT, { recursive: true, force: true }));
+after(() => {
+    process.chdir(tmpdir());
+    rmSync(PROJECT, { recursive: true, force: true });
+});
+// The hook reads both; Claude Code starts it in the project directory.
+process.env.CLAUDE_PROJECT_DIR = PROJECT;
+process.chdir(PROJECT);
 
-function run(command, toolName = 'Bash') {
+/**
+ * Decide on one command in this process, with the exit code and stderr main()
+ * gives it. Any error but OverBudget fails the test; main() would refuse on it.
+ */
+function run(command) {
+    startBudget(BUDGET_MS);
+    try {
+        const result = checkCommand(command);
+        return result ? { status: 2, stderr: `guard-bash: ${result.reason}\n` } : { status: 0, stderr: '' };
+    } catch (err) {
+        if (!(err instanceof OverBudget)) throw err;
+        // main() words this refusal, so ask the program.
+        return runHook(command);
+    } finally {
+        // The clock is shared by the module: stop it for tests that call the reader directly.
+        startBudget(Infinity);
+    }
+}
+
+/** Run the hook as Claude Code does. */
+function runHook(command, toolName = 'Bash') {
     const input = JSON.stringify({ tool_name: toolName, tool_input: { command } });
     return spawnSync(process.execPath, [HOOK], {
         input,
@@ -2801,8 +2830,17 @@ for (const [command, fragment] of blocked) {
     });
 }
 
+test('the hook program answers as checkCommand() does: exit code and stderr', () => {
+    for (const [command, status] of [['git status', 0], ['sudo true', 2], ['git -C /tmp log -1', 2]]) {
+        const hook = runHook(command);
+        assert.equal(hook.status, status, `${command}: ${hook.stderr}`);
+        assert.equal(hook.stdout, '', command);
+        assert.deepEqual({ status: hook.status, stderr: hook.stderr }, run(command), command);
+    }
+});
+
 test('ignores non-Bash tools', () => {
-    assert.equal(run('gh pr create', 'Edit').status, 0);
+    assert.equal(runHook('gh pr create', 'Edit').status, 0);
 });
 
 // The directory-change rule also reads the hook's own environment.
@@ -2952,7 +2990,7 @@ test('the systemd-run refusal says why', () => {
 });
 
 test('empty command is allowed', () => {
-    assert.equal(run('').status, 0);
+    assert.equal(runHook('').status, 0);
 });
 
 test('malformed hook input fails closed', () => {
