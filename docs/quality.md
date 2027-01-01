@@ -76,7 +76,7 @@ for the lines a pull request changes (#155).
   and in the step summary under GitHub Actions) or a changed script with no test, 2 the check could not
   run, 3 the time budget did not reach some changed lines and nothing else was wrong (the workflow turns
   this into a `::warning::` annotation and a passing step; the unreached lines stay listed in the summary).
-  A survivor or an untested script still gives 1 even when lines were also not reached. A full guard test run is about 15 s and runs once per mutant.
+  A survivor or an untested script still gives 1 even when lines were also not reached. A full guard test run is about 2 s and runs once per mutant.
 - **Time budget:** a hook change of about 100 lines has about 300 mutants, which takes longer than the
   45-minute CI job may run; the first such pull request (#159) was cancelled with no result at all (#161). So a
   test command's changed lines are split into Stryker runs of about 20 lines. A `git diff` range longer than
