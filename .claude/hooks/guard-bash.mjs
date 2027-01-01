@@ -35,6 +35,11 @@
 //     (--delete, -d, --prune, an `origin :ref` refspec). A long push option is
 //     also refused when abbreviated, as git accepts it (`--force-w`, `--mirr`,
 //     `--del`, `--rep=URL`).
+//   - git commands that throw away work no commit holds: `git reset --hard`;
+//     `git clean` with -f (a dry run, -n, is fine); `git checkout -f`,
+//     `git switch -f` or `--discard-changes`; and `git checkout` or
+//     `git restore` of the whole tree (`.`, `..`, `../..`, `:/`, `*`). `git restore
+//     FILE`, `git restore --staged .` and a plain branch switch still run.
 //   - git config / git remote changes that re-point `origin` or push URLs.
 //   - git options that write a file, read outside the repository or run a
 //     program on the pre-approved read commands: --output[=FILE], --no-index,
@@ -1259,9 +1264,46 @@ function checkGit(args, inlineEnv = {}, exported = {}) {
         }
     }
     if (sub === 'push') return checkGitPush(rest);
+    if (Object.hasOwn(DISCARD_VALUE_LETTERS, sub)) return checkGitDiscard(sub, rest);
     if (sub === 'remote') return checkGitRemote(rest);
     if (sub === 'config') return checkGitConfig(rest);
     return null;
+}
+
+// The subcommands checkGitDiscard() reads, each with its short options that take
+// the rest of their word as a value (the `f` in `git checkout -bfix` is no -f).
+const DISCARD_VALUE_LETTERS = { reset: /(?!)/, clean: /e/, checkout: /[bB]/, switch: /[cC]/, restore: /s/ };
+
+// Pathspecs that name a whole folder tree rather than a chosen file.
+const WHOLE_TREE = new Set(['.', './', ':/', ':/.', '*', './*', ':/*']);
+// The same for any number of levels up: `..`, `../`, `../..`.
+const PARENT_TREE = /^(\.\.\/)*\.\.\/?$/;
+
+/**
+ * Commands that throw away uncommitted or untracked files, which git cannot
+ * bring back. Long options are read by prefix, as git accepts them.
+ */
+function checkGitDiscard(sub, rest) {
+    const end = rest.indexOf('--');
+    const options = end === -1 ? rest : rest.slice(0, end);
+    const long = (name, shortest) => options.some((a) => a.length >= shortest.length && name.startsWith(a));
+    const short = (letter) =>
+        options.some((a) => /^-[a-zA-Z]/.test(a) && a.slice(1).split(DISCARD_VALUE_LETTERS[sub])[0].includes(letter));
+    const advice = 'Commit or `git stash -u` first, or name the one file you mean (`git restore FILE`).';
+    const discards = (what) => block(`Blocked: \`git ${what}\` throws away uncommitted work. ${advice}`);
+    if (sub === 'reset') return long('--hard', '--h') ? discards('reset --hard') : null;
+    if (sub === 'clean') {
+        const forced = (short('f') || long('--force', '--f')) && !short('n') && !long('--dry-run', '--d');
+        return forced ? block(`Blocked: \`git clean -f\` deletes untracked files for good; \`git clean -n\` lists them. ${advice}`) : null;
+    }
+    if (sub === 'switch') {
+        const forced = short('f') || long('--force', '--f') || long('--discard-changes', '--di');
+        return forced ? discards('switch --force') : null;
+    }
+    if (sub === 'checkout' && (short('f') || long('--force', '--f'))) return discards('checkout --force');
+    if (!rest.some((a) => WHOLE_TREE.has(a) || PARENT_TREE.test(a))) return null;
+    const indexOnly = sub === 'restore' && (short('S') || long('--staged', '--st')) && !short('W') && !long('--worktree', '--w');
+    return indexOnly ? null : block(`Blocked: \`git ${sub}\` of the whole tree throws away uncommitted work. ${advice}`);
 }
 
 /** Writes to push-redirecting config keys (`git config remote.origin.url ...`). */
