@@ -93,6 +93,11 @@ Rules that never bend, whatever the task says:
   Danathar/akmods pinned by `.claude/hooks/tests/shell-reader.test.mjs`; a
   reading fix lands there first and is copied here. Do not widen an allow row to
   a prefix that admits code-loading options, and do not remove those checks.
+- **The guard refuses git commands that throw away unsaved work.**
+  `git reset --hard`, `git clean -f` (a dry run with `-n` runs),
+  `git checkout -f`, `git switch -f` or `--discard-changes`, and
+  `git checkout` or `git restore` of the whole tree (`.`, `..`, `:/`, `*`).
+  `git restore FILE`, `git restore --staged .` and a plain branch switch run.
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:
   - A plain file read through git: `git diff` with a path outside the checkout
