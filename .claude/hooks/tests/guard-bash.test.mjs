@@ -353,6 +353,18 @@ const allowed = [
     'git switch -cfix',
     'git switch --detach HEAD',
     'git switch --force-create fix/x origin/main',
+    // a lone `-` is not a shortened long option, and `git switch -` is the previous branch
+    'git reset -',
+    'git clean -',
+    'git clean -d',
+    'git checkout -',
+    'git switch -',
+    'git restore --staged . -',
+    // only checkout reads -f here; git itself rejects it on restore
+    'git restore -f README.md',
+    // names that end in dots or start one level up, but are one file
+    'git restore notes..',
+    'git restore ../README.md',
     // -u is --update-head-ok on fetch, and --exit-code is not --exec
     'git fetch -u origin main',
     'git ls-remote --exit-code origin main',
@@ -1137,6 +1149,30 @@ const blocked = [
     ['git restore --source=HEAD .', 'whole tree'],
     ['git restore --staged --worktree .', 'whole tree'],
     ['git restore -SW .', 'whole tree'],
+    ['git restore ../', 'whole tree'],
+    ['git restore ../..', 'whole tree'],
+    ['git restore ../../', 'whole tree'],
+    ['git checkout -- ../..', 'whole tree'],
+    ['git restore ../../..', 'whole tree'],
+    ["git restore ':/.'", 'whole tree'],
+    ["git restore './*'", 'whole tree'],
+    ["git restore ':/*'", 'whole tree'],
+    // an option's value is not another option: the S in -sStable, the n in -enode_modules
+    ['git restore -sStable .', 'whole tree'],
+    ['git clean -fenode_modules', 'untracked files'],
+    // after `--` every word is a path, so this -n is no dry run
+    ['git clean -f -- -n', 'untracked files'],
+    // a lone `-` is not --dry-run or --staged
+    ['git clean -f -', 'untracked files'],
+    ['git restore . -', 'whole tree'],
+    // other short options do not make a restore index-only, and -S means nothing to checkout
+    ['git restore -q .', 'whole tree'],
+    ['git checkout -S .', 'whole tree'],
+    // the message names the command refused and a way out
+    ['git reset --hard HEAD~1', 'git reset --hard'],
+    ['git switch -f fix/x', 'git switch --force'],
+    ['git checkout -f fix/x', 'git checkout --force'],
+    ['git reset --hard HEAD', 'git stash -u'],
     ['git push --force origin main', 'force'],
     ['git push -f origin main', 'force'],
     ['git push origin +main', 'force'],

@@ -96,7 +96,7 @@ Rules that never bend, whatever the task says:
 - **The guard refuses git commands that throw away unsaved work.**
   `git reset --hard`, `git clean -f` (a dry run with `-n` runs),
   `git checkout -f`, `git switch -f` or `--discard-changes`, and
-  `git checkout` or `git restore` of the whole tree (`.`, `..`, `:/`, `*`).
+  `git checkout` or `git restore` of the whole tree (`.`, `..`, `../..`, `:/`, `*`).
   `git restore FILE`, `git restore --staged .` and a plain branch switch run.
 - **The guard also refuses what would get around those checks.** Besides the
   options above, `.claude/hooks/guard-bash.mjs` refuses:

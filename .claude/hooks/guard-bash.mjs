@@ -38,7 +38,7 @@
 //   - git commands that throw away work no commit holds: `git reset --hard`;
 //     `git clean` with -f (a dry run, -n, is fine); `git checkout -f`,
 //     `git switch -f` or `--discard-changes`; and `git checkout` or
-//     `git restore` of the whole tree (`.`, `..`, `:/`, `*`). `git restore
+//     `git restore` of the whole tree (`.`, `..`, `../..`, `:/`, `*`). `git restore
 //     FILE`, `git restore --staged .` and a plain branch switch still run.
 //   - git config / git remote changes that re-point `origin` or push URLs.
 //   - git options that write a file, read outside the repository or run a
@@ -1275,7 +1275,9 @@ function checkGit(args, inlineEnv = {}, exported = {}) {
 const DISCARD_VALUE_LETTERS = { reset: /(?!)/, clean: /e/, checkout: /[bB]/, switch: /[cC]/, restore: /s/ };
 
 // Pathspecs that name a whole folder tree rather than a chosen file.
-const WHOLE_TREE = new Set(['.', './', '..', '../', ':/', ':/.', '*', './*', ':/*']);
+const WHOLE_TREE = new Set(['.', './', ':/', ':/.', '*', './*', ':/*']);
+// The same for any number of levels up: `..`, `../`, `../..`.
+const PARENT_TREE = /^(\.\.\/)*\.\.\/?$/;
 
 /**
  * Commands that throw away uncommitted or untracked files, which git cannot
@@ -1299,7 +1301,7 @@ function checkGitDiscard(sub, rest) {
         return forced ? discards('switch --force') : null;
     }
     if (sub === 'checkout' && (short('f') || long('--force', '--f'))) return discards('checkout --force');
-    if (!rest.some((a) => WHOLE_TREE.has(a))) return null;
+    if (!rest.some((a) => WHOLE_TREE.has(a) || PARENT_TREE.test(a))) return null;
     const indexOnly = sub === 'restore' && (short('S') || long('--staged', '--st')) && !short('W') && !long('--worktree', '--w');
     return indexOnly ? null : block(`Blocked: \`git ${sub}\` of the whole tree throws away uncommitted work. ${advice}`);
 }
