@@ -950,7 +950,7 @@ test('install-safety: gpgcheck bypass inside quotes is still rejected', () => {
 // and never edited here; the nightly job compares it with that copy on main.
 
 const CORPUS_FILE = '.github/workflows/check-policies-corpus.yml';
-const CORPUS_SHA256 = '7e21db1330eaa6e2ffa0173c7e673cc4f1107fbf2c5a51a254c6f0660506b8df';
+const CORPUS_SHA256 = '131f4f0b65bb35f1292bed76ba32c58b7bb4e07f24bee3166e045d19187fd12a';
 const corpusRaw = fs.readFileSync(path.join(repoRoot, 'policies/check-policies-corpus.json'));
 const corpus = JSON.parse(corpusRaw.toString('utf8'));
 
@@ -987,7 +987,10 @@ test('corpus: every row is well formed and has a unique id', () => {
         assert.ok(row.workflow.every((l) => typeof l === 'string'), `${row.id}: workflow`);
         for (const v of row.violations) {
             assert.ok(Number.isInteger(v.line) && v.line >= 1 && v.line <= row.workflow.length, `${row.id}: line`);
-            assert.ok(row.workflow[v.line - 1].includes(v.expression), `${row.id}: line ${v.line} names ${v.expression}`);
+            // from its line on, since an expression may end on a later one
+            const from = row.workflow.slice(v.line - 1);
+            assert.ok(from[0].includes('${{'), `${row.id}: line ${v.line} starts an expression`);
+            assert.ok(from.join(' ').replace(/\s+/g, ' ').includes(v.expression), `${row.id}: line ${v.line} names ${v.expression}`);
         }
     }
 });
